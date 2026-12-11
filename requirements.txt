@@ -1,0 +1,5 @@
+pyinstaller
+pystray
+pillow
+yt-dlp
+gallery-dl

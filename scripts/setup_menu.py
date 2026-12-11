@@ -1,11 +1,11 @@
-import windows_debloat, subprocess, os, sys,    winsound,   theme
+import windows_debloat, subprocess, os, sys, time, winsound, theme, integration, termutil
 
 _BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SOUNDS_DIR = os.path.join(_BASE_DIR, "Sounds")
 
 
 def clear_console():
-    os.system("cls" if os.name == "nt" else "clear")
+    termutil.clear()
 
 
 def bar():
@@ -64,79 +64,185 @@ def windows_download_all():
 def pinalto_configs():
     windows_debloat.main_auto_install()    
 
+def copy_to_clipboard(text):
+    """Copies text to the Windows clipboard with clip.exe (no PowerShell involved).
+    Returns True on success."""
+    clip = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "clip.exe")
+    try:
+        subprocess.run(
+            [clip if os.path.isfile(clip) else "clip"],
+            input=text.encode("ascii"),  # both commands are plain ASCII; clip.exe reads ANSI
+            check=True, capture_output=True,
+        )
+        return True
+    except Exception:
+        return False
+
+
+def _copy_command(title, command):
+    """Copies a PowerShell one-liner to the clipboard so it can be pasted into PowerShell."""
+    clear_console()
+    bar()
+    print(theme.color(f" --> {title}"))
+    bar()
+    print()
+
+    if copy_to_clipboard(command):
+        print("\033[1;92m[ok]\033[0m Copied to clipboard:")
+        print()
+        print(f"    {command}")
+        print()
+        print(" Open PowerShell as Administrator and paste it (Ctrl+V or right-click), then Enter.")
+    else:
+        print("\033[31m[error] could not copy to the clipboard. Copy it manually:\033[0m")
+        print()
+        print(f"    {command}")
+    print()
+    confirmation()
+
+
 def run_winutil():
-    subprocess.run(["powershell", "-Command", "irm https://christitus.com/win | iex"])
+    _copy_command("Chris Titus WinUtil", "irm https://christitus.com/win | iex")
 
 def raphi_debloat():
-    subprocess.run(["powershell", "-Command", "& ([scriptblock]::Create((irm https://debloat.raphi.re/)))"])
+    _copy_command("Raphi Win11Debloat", "& ([scriptblock]::Create((irm https://debloat.raphi.re/)))")
 
 
 # =========================
-# DESKTOP SHORTCUT
+# SHORTCUTS / START WITH WINDOWS
 # =========================
-
-def _project_root():
-    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-
-def _ps_quote(value):
-    return "'" + value.replace("'", "''") + "'"
-
 
 def create_shortcut():
     clear_console()
     bar()
-    print(theme.color(" --> Create Desktop Shortcut (Pinaltune v2.3)"))
+    print(theme.color(" --> Create Shortcuts (Desktop + Start Menu)"))
     bar()
     print()
 
-    root = _project_root()
+    try:
+        for path in integration.create_shortcuts():
+            print(f"\033[1;92m[ok]\033[0m {path}")
+        print()
+        print("\033[1;92m✓ Shortcuts created successfully!\033[0m")
+        print()
+        print(" To pin to the taskbar: press the Windows key, search \"Pinaltune\",")
+        print(" right-click it and choose \"Pin to taskbar\".")
+    except Exception as e:
+        print(f"\033[31m[error] failed to create shortcuts: {e}\033[0m")
 
-    target_path = sys.executable
-    arguments = ""
 
-    if not getattr(sys, "frozen", False):
-        main_py = os.path.join(root, "main.py")
-        arguments = f'"{main_py}"'
+_GREEN = "\033[1;92m"
+_RED = "\033[1;91m"
+_RESET = "\033[0m"
 
-    icon_path = os.path.join(root, "Sounds", "icon.ico")
 
-    ps_script = f"""
-$W = New-Object -ComObject WScript.Shell
-$desktop = $W.SpecialFolders("Desktop")
-$lnkPath = Join-Path $desktop "Pinaltune.lnk"
-$s = $W.CreateShortcut($lnkPath)
-$s.TargetPath = {_ps_quote(target_path)}
-$s.Arguments = {_ps_quote(arguments)}
-$s.WorkingDirectory = {_ps_quote(root)}
-"""
-    if os.path.isfile(icon_path):
-        ps_script += f"$s.IconLocation = {_ps_quote(icon_path)}\n"
+def autostart_label():
+    """Menu text: 'Boot on startup: ON' (ON in green) / 'Boot on startup: OFF' (OFF in red)."""
+    if integration.is_autostart_enabled():
+        state = f"{_GREEN}ON{_RESET}"
+    else:
+        state = f"{_RED}OFF{_RESET}"
+    return f"Boot on startup: {state}"
 
-    ps_script += """
-$s.Description = "Pinaltune"
-$s.Save()
-Write-Output $lnkPath
-"""
+
+def toggle_autostart():
+    """Turns 'Boot on startup' on/off. When turned on, also starts the tray icon now."""
+    clear_console()
+    bar()
+    print(theme.color(" --> Boot on startup"))
+    bar()
+    print()
 
     try:
-        result = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps_script],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace"
-        )
-
-        if result.returncode == 0:
-            print("\033[1;92m[ok]\033[0m Shortcut created on the Desktop:")
-            print(f"    {result.stdout.strip()}")
-            print()
-            print("\033[1;92m✓ Shortcut created successfully!\033[0m")
-        else:
-            print("\033[31m[error] failed to create shortcut:\033[0m")
-            print(f"    {result.stderr.strip()}")
-
+        enabled = integration.toggle_autostart()
     except Exception as e:
-        print(f"\033[31m[error] failed to create shortcut: {e}\033[0m")
+        print(f"\033[31m[error] could not change the setting: {e}\033[0m")
+        return
 
+    if not enabled:
+        print(f"\033[1;92m[ok]\033[0m Boot on startup: {_RED}OFF{_RESET} - Pinaltune will no longer start with Windows.")
+        return
+
+    print(f"\033[1;92m[ok]\033[0m Boot on startup: {_GREEN}ON{_RESET} - the tray icon will start with Windows.")
+
+    _, args = integration.tray_command()
+    if args:
+        print("\033[33m[warning]\033[0m running from source: the startup entry points to the Python script.")
+        print("          Run build_exe.bat and enable this option from Pinaltune.exe to use the .exe.")
+
+    try:
+        if integration.launch_tray():
+            print("    Tray icon started - look near the clock (the ^ menu).")
+        else:
+            print("\033[33m[warning]\033[0m PinaltuneTray.exe not found next to Pinaltune.exe.")
+    except Exception as e:
+        print(f"\033[33m[warning]\033[0m could not start the tray icon now: {e}")
+
+
+# =========================
+# DELETE PINALTUNE
+# =========================
+
+def delete_pinaltune():
+    """Removes Pinaltune from the machine. Returns True when it was removed
+    (the caller must close the program), False when cancelled."""
+    dirs, files = integration.removal_targets()
+
+    clear_console()
+    bar()
+    print(f"{_RED} --> Delete Pinaltune{_RESET}")
+    bar()
+    print()
+    print(" This will permanently remove:")
+    print("   - Boot on startup entry + tray icon")
+    print("   - Desktop and Start Menu shortcuts")
+    print(f"   - the '{integration.CLI_NAME}' terminal command")
+    for path in dirs:
+        print(f"   - {path}")
+    for path in files:
+        print(f"   - {path}")
+    print()
+    print(" NOT removed: your Downloads\\output folder, programs installed through")
+    print(" winget, and ani-cli files (use its own uninstall). If Pinaltune is pinned")
+    print(" to the taskbar, unpin it manually (right-click > Unpin).")
+    if not integration.is_frozen():
+        print(" Running from source: the source-code folder is NOT touched.")
+    print()
+
+    answer = input(f"     {_RED}Type DELETE to confirm{_RESET} (anything else cancels): ").strip()
+    if answer != "DELETE":
+        print()
+        print("\033[1;92m[ok]\033[0m Cancelled - nothing was removed.")
+        time.sleep(1.2)
+        return False
+
+    print()
+
+    def step(label, action):
+        try:
+            result = action()
+            print(f"\033[1;92m[ok]\033[0m {label}")
+            return result
+        except Exception as e:
+            print(f"\033[33m[warning]\033[0m {label}: {e}")
+
+    step("tray icon closed", integration.stop_tray)
+    step("boot on startup removed", integration.disable_autostart)
+    step("shortcuts removed", integration.remove_shortcuts)
+    step(f"'{integration.CLI_NAME}' command removed", integration.remove_cli_command)
+
+    try:
+        integration.schedule_removal(dirs, files)
+        print("\033[1;92m[ok]\033[0m program files scheduled for removal (they go away as soon as this window closes)")
+    except Exception as e:
+        print(f"\033[31m[error] could not schedule file removal: {e}\033[0m")
+        print(" Delete these manually: " + ", ".join(dirs + files))
+        print()
+        confirmation()
+        return False
+
+    print()
+    print("\033[1;92mPinaltune was removed. Closing...\033[0m")
+    play_completion()
+    time.sleep(2)
+    return True

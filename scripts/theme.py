@@ -38,22 +38,32 @@ _CONFIG_DIR = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "
 _CONFIG_FILE = os.path.join(_CONFIG_DIR, "config.json")
 
 
+_cached_index = None  # config.json is read once, not on every color print
+
+
 def get_theme_index():
+    global _cached_index
+    if _cached_index is not None:
+        return _cached_index
+    index = 0
     try:
         with open(_CONFIG_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-        index = int(data.get("theme", 0))
-        if 0 <= index < len(THEMES):
-            return index
+        candidate = int(data.get("theme", 0))
+        if 0 <= candidate < len(THEMES):
+            index = candidate
     except Exception:
         pass
-    return 0
+    _cached_index = index
+    return index
 
 
 def set_theme_index(index):
+    global _cached_index
     os.makedirs(_CONFIG_DIR, exist_ok=True)
     with open(_CONFIG_FILE, "w", encoding="utf-8") as f:
         json.dump({"theme": int(index)}, f)
+    _cached_index = int(index)
 
 
 def get_rgb():

@@ -105,17 +105,30 @@ def _ensure_gallery_dl():
             return False
 
 
+def _run_gallery_dl(args):
+    """Runs gallery-dl. In the packaged .exe, sys.executable is Pinaltune itself,
+    so gallery-dl is called in-process instead of through 'python -m'."""
+    if getattr(sys, "frozen", False):
+        import gallery_dl
+        old_argv = sys.argv
+        sys.argv = ["gallery-dl"] + args
+        try:
+            code = gallery_dl.main()
+        except SystemExit as e:
+            code = e.code
+        finally:
+            sys.argv = old_argv
+        if code:
+            raise subprocess.CalledProcessError(code if isinstance(code, int) else 1, "gallery-dl")
+    else:
+        subprocess.run([sys.executable, "-m", "gallery_dl"] + args, check=True)
+
+
 def _download(url):
     os.makedirs(DOWNLOADS_DIR, exist_ok=True)
 
-    cmd = [
-        sys.executable, "-m", "gallery_dl",
-        "--dest", DOWNLOADS_DIR,
-        url
-    ]
-
     try:
-        subprocess.run(cmd, check=True)
+        _run_gallery_dl(["--dest", DOWNLOADS_DIR, url])
         print(f"\033[1;92m[ok] Saved to: {DOWNLOADS_DIR}\033[0m")
         play_completion()
     except subprocess.CalledProcessError as e:

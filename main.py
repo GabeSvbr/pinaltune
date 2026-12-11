@@ -1,12 +1,12 @@
 import os, time, msvcrt, winsound, subprocess, sys, ctypes, shutil
 
-version = "2.3"
-
-os.system(f"title PinalTune v{version}")
+version = "2.6"
 
 # The 'scripts' folder sits next to this file (or inside the packaged .exe)
 _BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(_BASE_DIR, "scripts"))
+
+import termutil
 
 
 def ensure_admin():
@@ -20,7 +20,9 @@ def ensure_admin():
     if is_admin:
         return
 
-    params = " ".join(f'"{arg}"' for arg in sys.argv)
+    # Packaged .exe: sys.argv[0] is the .exe itself, so only forward the real arguments
+    argv = sys.argv[1:] if getattr(sys, "frozen", False) else sys.argv
+    params = " ".join(f'"{arg}"' for arg in argv)
     result = ctypes.windll.shell32.ShellExecuteW(
         None, "runas", sys.executable, params, None, 1
     )
@@ -52,6 +54,7 @@ def setup_taskbar():
 
 
 ensure_admin()
+termutil.set_title(f"PinalTune v{version}")  # after the admin relaunch, so it is set once
 setup_taskbar()
 
 import windows_debloat, setup_menu, youtube_downloader, pinterest_downloader, ani_cli
@@ -59,10 +62,10 @@ import theme
 
 
 def clear_console():
-    os.system("cls" if os.name == "nt" else "clear")
+    termutil.clear()
 
 
-volume = 30 # default volume (%)
+volume = 20 # default volume (%)
 
 
 def resource_path(relative_path):
@@ -162,9 +165,9 @@ def menu(title, options):
             if i == selected:
                 if "Shutdown /s /f /t 0" in option:
                     print(f"        \033[1;38;2;255;0;0m➜ {option}\033[0m")
-                elif "Exit" in option:
+                elif "Exit" in option or "Delete Pinaltune" in option:
                     print(f"        \033[1;38;2;255;0;0m➜ {option}\033[0m")
-                elif "Volume" in option or "Info" in option or "Dev Menu" in option:
+                elif "Volume" in option or "Info" in option or "Customization Menu" in option:
                     print(f"        \033[1;34m➜ {option}\033[0m")
                 else:
                     print(f"        {theme.ansi()}➜ {option}\033[0m")
@@ -232,24 +235,25 @@ def build_options():
         "5 >> Refresh Windows Explorer",
         f"6 >> Volume ({volume}%)",
         "7 >> Info",
-        "8 >> Dev Menu",
+        "8 >> Customization Menu",
         "9 >> Shutdown /s /f /t 0",
         "10 >> Exit"
     ]
 
 
-setup_options = [
-    "1 >> Download Utilitaries",
-    "2 >> Download Worktools",
-    "3 >> Download Gaming Stuff",
-    "4 >> Pinalto's Config",
-    "5 >> irm https://christitus.com/win | iex",
-    "6 >> & ([scriptblock]::Create((irm https://debloat.raphi.re/)))",
-    "7 >> Create Desktop Shortcut",
-    "8 >> Install/Manage ani-cli"
-]
+def build_setup_options():
+    return [
+        "1 >> Pinalto's Config",
+        "2 >> irm https://christitus.com/win | iex",
+        "3 >> & ([scriptblock]::Create((irm https://debloat.raphi.re/)))",
+        "4 >> Create Shortcuts (Desktop + Start Menu)",
+        "5 >> Install/Manage ani-cli",
+        f"6 >> {setup_menu.autostart_label()}",
+        "7 >> Delete Pinaltune"
+    ]
 
-dev_options = [
+
+customization_options = [
     "1 >> Test Sounds",
     "2 >> Change Menu Color",
     "3 >> Copy Git Clone"
@@ -342,37 +346,38 @@ def setup_menu_loop():
 
         choice = menu(
             "----< Setup Menu >----",
-            setup_options
+            build_setup_options
         )
 
         # ESC
         if choice is None:
             return
         elif choice == 1:
-            setup_menu.download_utilitaries()
-        elif choice == 2:
-            setup_menu.download_worktools()
-        elif choice == 3:
-            setup_menu.download_gaming()
-        elif choice == 4:
             setup_menu.pinalto_configs()
-        elif choice == 5:
+        elif choice == 2:
             setup_menu.run_winutil()
-        elif choice == 6:
+        elif choice == 3:
             setup_menu.raphi_debloat()
-        elif choice == 7:
+        elif choice == 4:
             setup_menu.create_shortcut()
             setup_menu.play_completion()
-        elif choice == 8:
+        elif choice == 5:
             ani_cli.run_ani_cli()
             continue
+        elif choice == 6:
+            setup_menu.toggle_autostart()
+            setup_menu.play_completion()
+            time.sleep(1.5)
+        elif choice == 7:
+            if setup_menu.delete_pinaltune():
+                sys.exit(0)
 
 
-def dev_menu_loop():
+def customization_menu_loop():
     while True:
         choice = menu(
-            "----< Dev Menu >----",
-            dev_options
+            "----< Customization Menu >----",
+            customization_options
         )
 
         if choice is None:
@@ -472,73 +477,24 @@ def update():
 
     print(theme.color("\n                  --- Updating ---                          "))
     bar()
-
-    blacklist = [
-        "Microsoft.Edge",
-        "Microsoft.EdgeWebView2Runtime",
-        "Microsoft.OneDrive",
-        "Microsoft.Teams",
-        "Microsoft.BingSearch",
-        "Microsoft.549981C3F5F10",
-        "Microsoft.GetHelp",
-        "Microsoft.Getstarted",
-    ]
+    print(f"{theme.ansi()}Searching for available packages...\033[0m")
+    print()
 
     try:
-        # Mostrar mensagem de procurando pacotes com animação
-        print("\n")
-        for i in range(4):
-            clear_console()
-            print(theme.color("\n                  --- Updating ---                          "))
-            bar()
-            dots = "." * (i % 4)
-            print(f"{theme.ansi()}Searching for avalible packages{dots}\033[0m")
-            print()
-            time.sleep(0.3)
-        
-        clear_console()
-        print(theme.color("\n                  --- Updating ---                          "))
-        bar()
-        
-        # Iniciar o processo de atualização
-        process = subprocess.Popen(
+        # No stdout/stderr redirection: winget writes straight to this console,
+        # so the package list, download progress and install steps show up live.
+        result = subprocess.run(
             ["winget", "upgrade", "--all",
              "--accept-source-agreements",
-             "--accept-package-agreements"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="ignore"
+             "--accept-package-agreements"]
         )
-        
-        # Animação enquanto processa
-        animation_count = 0
-        while process.poll() is None:
-            clear_console()
-            print(theme.color("\n                  --- Updating ---                          "))
-            bar()
-            dots = "." * ((animation_count % 3) + 1)
-            print(f"{theme.ansi()}updating packages{dots}\033[0m")
-            print()
-            time.sleep(0.4)
-            animation_count += 1
-        
-        # Pegar output final
-        stdout, stderr = process.communicate()
-        output = stdout + stderr
-        
-        clear_console()
-        print(theme.color("\n                  --- Updating ---                          "))
-        bar()
-        
-        if process.returncode == 0:
-            print("\n\033[1;92m[ok] Update done.\033[0m")
-        else:
-            print("\n\033[1;91m[error] Some updates failed.\033[0m")
 
-        if output.strip():
-            print(output)
+        print()
+        bar()
+        if result.returncode == 0:
+            print("\033[1;92m[ok] Update done.\033[0m")
+        else:
+            print("\033[1;91m[error] Some updates failed.\033[0m")
 
     except FileNotFoundError:
         print("\033[1;91m[error] winget not found.\033[0m")
@@ -633,11 +589,11 @@ def get_info():
 def info():
     clear_console()
     print(theme.color("────────────────────────────────────────────────────────────────────────"))
-    print(theme.color("                          PINALTUNE 2.3"))
+    print(theme.color(f"                          PINALTUNE {version}"))
     print("\033[1;34m                       System Management Utility\033[0m")
     print(theme.color("────────────────────────────────────────────────────────────────────────"))
     print()
-    print(" >>  Version: 2.3")
+    print(f" >>  Version: {version}")
     print(" >>  Platform: Windows")
     print(" >>  Creator: pinalto")
     print(" >>  Repo: https://github.com/GabeSvbr/pinaltune")
@@ -714,9 +670,9 @@ while True:
     elif choice == 7:
         info()
 
-    # Dev Menu
+    # Customization Menu
     elif choice == 8:
-        dev_menu_loop()
+        customization_menu_loop()
 
     # Shutdown
     elif choice == 9:
