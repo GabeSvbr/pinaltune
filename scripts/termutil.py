@@ -47,3 +47,51 @@ def set_title(text):
         ctypes.windll.kernel32.SetConsoleTitleW(text)
     except Exception:
         os.system(f"title {text}")
+
+
+def set_window_icon(path):
+    """Gives the console window (title bar + taskbar button) the icon in `path`.
+    Without this, a console window that has its own AppUserModelID can end up with the
+    generic Windows icon. Returns True when the icon was applied.
+    (Under Windows Terminal the visible window belongs to the Terminal, which keeps its own icon.)"""
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        if not os.path.isfile(path):
+            return False
+
+        kernel32.GetConsoleWindow.restype = ctypes.c_void_p
+        hwnd = kernel32.GetConsoleWindow()
+        if not hwnd:
+            return False
+
+        user32.LoadImageW.restype = ctypes.c_void_p
+        user32.LoadImageW.argtypes = [
+            ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint,
+            ctypes.c_int, ctypes.c_int, ctypes.c_uint,
+        ]
+        user32.SendMessageW.restype = ctypes.c_void_p
+        user32.SendMessageW.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p,
+        ]
+
+        IMAGE_ICON, LR_LOADFROMFILE = 1, 0x0010
+        WM_SETICON, ICON_SMALL, ICON_BIG = 0x0080, 0, 1
+        SM_CXICON, SM_CYICON, SM_CXSMICON, SM_CYSMICON = 11, 12, 49, 50
+
+        applied = False
+        for which, cx, cy in (
+            (ICON_SMALL, SM_CXSMICON, SM_CYSMICON),
+            (ICON_BIG, SM_CXICON, SM_CYICON),
+        ):
+            # the .ico has several sizes; Windows picks the one that fits best
+            handle = user32.LoadImageW(
+                None, path, IMAGE_ICON,
+                user32.GetSystemMetrics(cx), user32.GetSystemMetrics(cy), LR_LOADFROMFILE,
+            )
+            if handle:
+                user32.SendMessageW(hwnd, WM_SETICON, which, handle)  # kept for the life of the process
+                applied = True
+        return applied
+    except Exception:
+        return False

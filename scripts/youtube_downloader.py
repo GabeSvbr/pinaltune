@@ -4,6 +4,7 @@ import sys
 import importlib
 import msvcrt
 import winsound
+import theme
 
 _BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SOUNDS_DIR = os.path.join(_BASE_DIR, "Sounds")
@@ -45,12 +46,12 @@ def arrow_menu(title, options):
     while True:
         clear_console()
         bar()
-        print(f"\033[1;38;2;124;77;255m{title}\033[0m")
+        print(f"{theme.ansi()}{title}\033[0m")
         bar()
 
         for i, option in enumerate(options, 1):
             if i == selected:
-                print(f"        \033[1;38;2;124;77;255m➜ {option}\033[0m")
+                print(f"        {theme.ansi()}➜ {option}\033[0m")
             else:
                 print(f"    {option}")
 
@@ -83,7 +84,7 @@ def _ensure_ytdlp():
         importlib.import_module("yt_dlp")
         return True
     except ImportError:
-        print("\033[1;38;2;124;77;255m>>  yt-dlp not found, installing...\033[0m")
+        print(f"{theme.ansi()}>>  yt-dlp not found, installing...\033[0m")
         try:
             subprocess.run(
                 [sys.executable, "-m", "pip", "install", "-U", "yt-dlp"],
@@ -103,7 +104,7 @@ def _progress_hook(d):
         pct = d.get("_percent_str", "").strip()
         speed = d.get("_speed_str", "").strip()
         eta = d.get("_eta_str", "").strip()
-        print(f"\r\033[1;38;2;124;77;255m>> {pct}  {speed}  ETA {eta}   \033[0m", end="", flush=True)
+        print(f"\r{theme.ansi()}>> {pct}  {speed}  ETA {eta}   \033[0m", end="", flush=True)
     elif d.get("status") == "finished":
         print("\n\033[1;92m[ok] Download finished, processing...\033[0m")
 
@@ -148,7 +149,7 @@ def _download(url, audio_only=False):
 def youtube_download():
     clear_console()
     bar()
-    print("\033[1;38;2;124;77;255m --> Download YouTube Video\033[0m")
+    print(f"{theme.ansi()} --> Download YouTube Video\033[0m")
     bar()
 
     if not _ensure_ytdlp():
@@ -168,7 +169,7 @@ def youtube_download():
 
     clear_console()
     bar()
-    print(f"\033[1;38;2;124;77;255m>>  Downloading from: \033[1;38;2;255;105;180m{url}\033[0m")
+    print(f"{theme.ansi()}>>  Downloading from: \033[1;38;2;255;105;180m{url}\033[0m")
     bar()
 
     _download(url, audio_only=(choice == 2))

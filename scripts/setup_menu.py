@@ -1,4 +1,4 @@
-import windows_debloat, subprocess, os, sys, time, winsound, theme, integration, termutil
+import windows_debloat, subprocess, os, sys, time, msvcrt, winsound, theme, integration, termutil, stw_notifier
 
 _BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SOUNDS_DIR = os.path.join(_BASE_DIR, "Sounds")
@@ -61,8 +61,49 @@ def download_worktools():
 def windows_download_all():
     download_utilitaries();     download_worktools();       download_gaming()
 
+PINALTO_CONFIG_STEPS = [
+    "Adds the 'ls' and 'ps' shortcuts that open PowerShell",
+    "Aligns the taskbar icons to the left",
+    "Sets the power plan to High Performance",
+    "Turns on dark mode (apps and system)",
+    "Resets the Start menu pins to the default layout (your current pins are lost)",
+    "Hides the Widgets button and the taskbar search box",
+    "Removes the startup delay of programs",
+    "Adds 'End task' to the taskbar right-click menu",
+    "Shows file extensions and hidden files",
+    "Restarts Windows Explorer (taskbar, desktop and open folders close for a moment)",
+]
+
+
+def _confirm_pinalto_config():
+    """Lists what Pinalto's Config does. ENTER continues, any other key goes back."""
+    clear_console()
+    bar()
+    print(theme.color(" --> Pinalto's Config"))
+    bar()
+    print()
+    print(" This will:")
+    print()
+    for number, step in enumerate(PINALTO_CONFIG_STEPS, 1):
+        print(f"   {number:>2}. {step}")
+    print()
+    print(f" Press {_GREEN}ENTER{_RESET} to continue, any other key to go back.")
+
+    while msvcrt.kbhit():  # drop keys already waiting (a held Enter) so it can't start by accident
+        msvcrt.getch()
+
+    key = msvcrt.getch()
+    if key in (b"\x00", b"\xe0"):  # arrows / function keys send a second byte; swallow it
+        msvcrt.getch()
+    if key == b"\r":
+        return True
+    play_sound("menu_back.wav")
+    return False
+
+
 def pinalto_configs():
-    windows_debloat.main_auto_install()    
+    if _confirm_pinalto_config():
+        windows_debloat.main_auto_install()
 
 def copy_to_clipboard(text):
     """Copies text to the Windows clipboard with clip.exe (no PowerShell involved).
@@ -146,37 +187,56 @@ def autostart_label():
 
 
 def toggle_autostart():
-    """Turns 'Boot on startup' on/off. When turned on, also starts the tray icon now."""
-    clear_console()
-    bar()
-    print(theme.color(" --> Boot on startup"))
-    bar()
-    print()
-
+    """Turns 'Boot on startup' on/off with no extra screen (the menu label shows the new state).
+    When turned on, also starts the tray icon in the background.
+    Returns True when the setting changed (the caller plays completion.wav)."""
     try:
         enabled = integration.toggle_autostart()
     except Exception as e:
         print(f"\033[31m[error] could not change the setting: {e}\033[0m")
-        return
+        time.sleep(2)
+        return False
 
-    if not enabled:
-        print(f"\033[1;92m[ok]\033[0m Boot on startup: {_RED}OFF{_RESET} - Pinaltune will no longer start with Windows.")
-        return
+    if enabled:
+        try:
+            integration.launch_tray()
+        except Exception:
+            pass
+    return True
 
-    print(f"\033[1;92m[ok]\033[0m Boot on startup: {_GREEN}ON{_RESET} - the tray icon will start with Windows.")
 
-    _, args = integration.tray_command()
-    if args:
-        print("\033[33m[warning]\033[0m running from source: the startup entry points to the Python script.")
-        print("          Run build_exe.bat and enable this option from Pinaltune.exe to use the .exe.")
+# =========================
+# STW NOTIFICATIONS
+# =========================
 
+def stw_label():
+    """Menu text: 'STW Notifications: ON' (green) / 'STW Notifications: OFF' (red)."""
+    if stw_notifier.is_enabled():
+        state = f"{_GREEN}ON{_RESET}"
+    else:
+        state = f"{_RED}OFF{_RESET}"
+    return f"STW Notifications: {state}"
+
+
+def toggle_stw_notifications():
+    """Turns the daily Save the World V-Bucks notification on/off with no extra screen
+    (the menu label shows the new state). The check runs inside the tray icon, so when
+    turned on the tray is started in the background if it is not running.
+    Returns True when the setting changed (the caller plays completion.wav)."""
     try:
-        if integration.launch_tray():
-            print("    Tray icon started - look near the clock (the ^ menu).")
-        else:
-            print("\033[33m[warning]\033[0m PinaltuneTray.exe not found next to Pinaltune.exe.")
+        enabled = stw_notifier.set_enabled(not stw_notifier.is_enabled())
     except Exception as e:
-        print(f"\033[33m[warning]\033[0m could not start the tray icon now: {e}")
+        print(f"\033[31m[error] could not change the setting: {e}\033[0m")
+        time.sleep(2)
+        return False
+
+    if enabled:
+        try:
+            if not integration.is_tray_running():
+                integration.launch_tray()
+        except Exception:
+            pass
+    return True
 
 
 # =========================

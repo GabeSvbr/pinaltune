@@ -1,4 +1,5 @@
 import ctypes, os, subprocess, time, winreg, sys, shutil, urllib.request, winsound
+import theme
 
 _BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SOUNDS_DIR = os.path.join(_BASE_DIR, "Sounds")
@@ -40,7 +41,7 @@ def play_completion():
 
 #   CUSTOM WINDOWS SETUP (Commercial and Private)
 
-def log(m): print(f"\033[1;38;2;124;77;255m>>\033[1;38;2;255;105;180m {m}\033[0m")
+def log(m): print(f"{theme.ansi()}>>\033[1;38;2;255;105;180m {m}\033[0m")
 
 def set_reg(hive, path, name, value_type, value):
     try:
@@ -289,7 +290,7 @@ def update():
 
     t = time.time()
     print(
-        "\n\033[1;38;2;124;77;255m"
+        "\n" + theme.ansi() +
         "                  --- Updating ---"
         "\033[0m"
     )

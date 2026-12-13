@@ -1,6 +1,6 @@
 import os, time, msvcrt, winsound, subprocess, sys, ctypes, shutil
 
-version = "2.6"
+version = "2.6.3"
 
 # The 'scripts' folder sits next to this file (or inside the packaged .exe)
 _BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -56,9 +56,11 @@ def setup_taskbar():
 ensure_admin()
 termutil.set_title(f"PinalTune v{version}")  # after the admin relaunch, so it is set once
 setup_taskbar()
+termutil.set_window_icon(os.path.join(_BASE_DIR, "icons", "Eva_Icon_Main.ico"))
 
 import windows_debloat, setup_menu, youtube_downloader, pinterest_downloader, ani_cli
 import theme
+import stw_notifier, integration
 
 
 def clear_console():
@@ -94,7 +96,7 @@ def adjust_volume():
     clear_console()
     bar()
     print(f"{theme.ansi()} --> Current volume: {volume}%\033[0m")
-    print(" \033[1;34mEnter the new volume (0-100) or ENTER to cancel:\033[0m")
+    print(f" {theme.accent_ansi()}Enter the new volume (0-100) or ENTER to cancel:\033[0m")
     bar()
     entry = input("    Volume: ").strip()
     if entry == "":
@@ -124,19 +126,6 @@ def bar():
     print(theme.color("-" * 120))
 
 
-def intro():
-    print("\n" + theme.color(" Pinalto's Manager  '"))
-    for i in range(4):
-        clear_console()
-        bar()
-        print(f"\033[1m |\033[1;34m --> Version {version}\033[0m")
-        print(f"\033[1m |\033[1;34m --> Loading Windows Version{'.' * i}\033[0m")
-        bar()
-        if i > 0:
-            play_sound("Sounds/Sounds_dots.wav")
-        time.sleep(0.25)
-
-
 def play_sound(path):
     path_full = resource_path(path)
     if not os.path.exists(path_full):
@@ -151,7 +140,14 @@ def play_sound(path):
         print(f"\033[1;31m[warning] failed to play sound ({path_full}): {e}\033[0m")
 
 
-def menu(title, options):
+def main_header():
+    """Header of the main menu: bold auxiliary-color bars around a bold primary-color title."""
+    bars = theme.accent("=" * 64)
+    title = theme.color(f"----< Pinalto's Windows Manager |  v{version} >----")
+    return f"{bars}\n{title}\n{bars}"
+
+
+def menu(title, options, header=None):
     selected = 1
 
     while True:
@@ -159,7 +155,7 @@ def menu(title, options):
 
         clear_console()
 
-        print(theme.color(title) + "\n")
+        print((header() if header else theme.color(title)) + "\n")
 
         for i, option in enumerate(items, 1):
             if i == selected:
@@ -168,7 +164,7 @@ def menu(title, options):
                 elif "Exit" in option or "Delete Pinaltune" in option:
                     print(f"        \033[1;38;2;255;0;0m➜ {option}\033[0m")
                 elif "Volume" in option or "Info" in option or "Customization Menu" in option:
-                    print(f"        \033[1;34m➜ {option}\033[0m")
+                    print(f"        {theme.accent_ansi()}➜ {option}\033[0m")
                 else:
                     print(f"        {theme.ansi()}➜ {option}\033[0m")
             else:
@@ -249,14 +245,24 @@ def build_setup_options():
         "4 >> Create Shortcuts (Desktop + Start Menu)",
         "5 >> Install/Manage ani-cli",
         f"6 >> {setup_menu.autostart_label()}",
-        "7 >> Delete Pinaltune"
+        f"7 >> {setup_menu.stw_label()}",
+        "8 >> Delete Pinaltune"
     ]
 
 
 customization_options = [
     "1 >> Test Sounds",
-    "2 >> Change Menu Color",
-    "3 >> Copy Git Clone"
+    "2 >> Menu Colors",
+    "3 >> Copy Git Clone",
+    "4 >> STW Notification Tests"
+]
+
+stw_test_options = [
+    "1 >> Notification: with V-Bucks missions (fake)",
+    "2 >> Notification: no V-Bucks missions (fake)",
+    "3 >> Notification: real data from the site",
+    "4 >> Run the tray's daily check now",
+    "5 >> Show STW status"
 ]
 
 media_options = [
@@ -277,9 +283,22 @@ sound_files = [
 ]
 
 
-def silent_menu(title, options, navigation_sounds=False):
-    """Menu with optional navigation sounds."""
-    selected = 1
+def all_sound_files():
+    """Every sound in the Test Sounds menu: the known ones first, then any other .wav
+    found in the Sounds folder, so a newly added sound shows up here without editing code."""
+    found = []
+    try:
+        found = sorted(f for f in os.listdir(resource_path("Sounds")) if f.lower().endswith(".wav"))
+    except OSError:
+        pass
+    known = {name.lower() for name in sound_files}
+    return sound_files + [f for f in found if f.lower() not in known]
+
+
+def silent_menu(title, options, navigation_sounds=False, start=1, item_ansi=None):
+    """Menu with optional navigation sounds.
+    item_ansi(i) -> ANSI code used for the highlighted item i (0-based); default is the primary color."""
+    selected = start
 
     while True:
         items = options() if callable(options) else options
@@ -290,7 +309,8 @@ def silent_menu(title, options, navigation_sounds=False):
 
         for i, option in enumerate(items, 1):
             if i == selected:
-                print(f"        {theme.ansi()}➜ {option}\033[0m")
+                code = item_ansi(i - 1) if item_ansi else theme.ansi()
+                print(f"        {code}➜ {option}\033[0m")
             else:
                 print(f"    {option}")
 
@@ -365,10 +385,12 @@ def setup_menu_loop():
             ani_cli.run_ani_cli()
             continue
         elif choice == 6:
-            setup_menu.toggle_autostart()
-            setup_menu.play_completion()
-            time.sleep(1.5)
+            if setup_menu.toggle_autostart():
+                setup_menu.play_completion()
         elif choice == 7:
+            if setup_menu.toggle_stw_notifications():
+                setup_menu.play_completion()
+        elif choice == 8:
             if setup_menu.delete_pinaltune():
                 sys.exit(0)
 
@@ -388,6 +410,8 @@ def customization_menu_loop():
             change_theme_menu()
         elif choice == 3:
             copy_git_clone()
+        elif choice == 4:
+            stw_test_menu()
 
 
 def copy_git_clone():
@@ -419,25 +443,147 @@ def copy_git_clone():
         msvcrt.getch()
 
 
-def change_theme_menu():
+def _stw_test_screen(title):
+    clear_console()
+    print(theme.color(f"----< {title} >----"))
+    print()
+
+
+def _stw_show(title, text):
+    """Shows the notification and tells what to expect on screen."""
+    print(f"    Notification:  \033[1;92m{title}\033[0m")
+    for line in text.split("\n"):
+        print(f"                   \033[1;92m{line}\033[0m")
+    print()
+    print("    Sending it now... look at the bottom-right corner.")
+    try:
+        route = stw_notifier.show_notification(title, text)
+        if route == "toast":
+            print("    Sent as a Windows notification (sender: Pinaltune, with the Eva icon).")
+        else:
+            print("    \033[33mThe Windows notification failed, so the simple balloon was used (no image).\033[0m")
+    except Exception as e:
+        print(f"    \033[1;31m✗ Could not show the notification: {e}\033[0m")
+    print("    If nothing shows up: Windows Settings > System > Notifications, and turn off Focus assist.")
+
+
+def stw_test_menu():
     while True:
-        options = [f"{i} >> {name}" for i, (name, _) in enumerate(theme.THEMES, 1)]
-        choice = silent_menu("----< Menu Color >----", options, navigation_sounds=True)
+        choice = menu("----< STW Notification Tests >----", stw_test_options)
+
         if choice is None:
             return
-        theme.set_theme_index(choice - 1)
-        clear_console()
-        print(theme.color("----< Menu Color >----"))
-        print()
-        print(theme.color(f">> Color changed to: {theme.THEMES[choice - 1][0]}"))
-        print()
-        print("     \033[32mcontinue...\033[0m")
-        msvcrt.getch()
+
+        if choice == 1:
+            _stw_test_screen("Test: with V-Bucks missions (fake data)")
+            fake = [
+                {"zone": "Twine Peaks", "type": "Ride the Lightning", "biome": "Forest", "power": "124", "vbucks": 50, "rewards": "V-Bucks (x50)"},
+                {"zone": "Canny Valley", "type": "Fight the Storm", "biome": "Desert", "power": "64", "vbucks": 50, "rewards": "V-Bucks (x50)"},
+                {"zone": "Stonewood", "type": "Retrieve the Data", "biome": "Suburbs", "power": "9", "vbucks": 0, "rewards": "Sniper Defender"},
+            ]
+            _stw_show(*stw_notifier.build_notification(fake))
+            print()
+            confirmation()
+
+        elif choice == 2:
+            _stw_test_screen("Test: no V-Bucks missions (fake data)")
+            fake = [
+                {"zone": "Stonewood", "type": "Retrieve the Data", "biome": "Suburbs", "power": "9", "vbucks": 0, "rewards": "Sniper Defender"},
+            ]
+            _stw_show(*stw_notifier.build_notification(fake))
+            print()
+            confirmation()
+
+        elif choice == 3:
+            _stw_test_screen("Test: real data from the site")
+            print("    Reading freethevbucks.com ...")
+            try:
+                missions = stw_notifier.fetch_missions()
+            except Exception as e:
+                print(f"    \033[1;31m✗ Could not read the site: {e}\033[0m")
+                print()
+                confirmation()
+                continue
+
+            found = stw_notifier.vbucks_missions(missions)
+            print(f"    {len(missions)} missions on the page, {len(found)} with V-Bucks:")
+            for m in found:
+                print(f"      - {m['zone']}: {m['type']} - {m['biome']}  (power {m['power']}, x{m['vbucks']})")
+            print()
+            _stw_show(*stw_notifier.build_notification(missions))
+            print()
+            confirmation()
+
+        elif choice == 4:
+            _stw_test_screen("Test: run the tray's daily check now")
+            settings = stw_notifier.load_settings()
+            if not settings["enabled"]:
+                print("    \033[33m[warning]\033[0m STW Notifications is OFF - turn it ON in the Setup Menu first.")
+            else:
+                stw_notifier.force_recheck()
+                print("    Cleared 'already notified today'.")
+                if integration.is_tray_running():
+                    print("    The tray icon is running: the notification should appear within ~30 seconds.")
+                elif integration.launch_tray():
+                    print("    The tray icon was not running; started it now. The notification should")
+                    print("    appear within ~30 seconds.")
+                else:
+                    print("    \033[33m[warning]\033[0m could not start the tray icon (PinaltuneTray.exe not found).")
+            print()
+            confirmation()
+
+        elif choice == 5:
+            _stw_test_screen("STW status")
+            settings = stw_notifier.load_settings()
+            on = "\033[1;92mON\033[0m" if settings["enabled"] else "\033[1;91mOFF\033[0m"
+            tray = "\033[1;92mrunning\033[0m" if integration.is_tray_running() else "\033[1;91mnot running\033[0m"
+            print(f"    STW Notifications : {on}")
+            print(f"    Tray icon         : {tray}")
+            print(f"    Last notified day : {settings['last_day'] or '-'} (UTC)")
+            print(f"    Last site check   : {settings['last_check'] or '-'} (UTC)")
+            print(f"    Last error        : {settings['last_error'] or '-'}")
+            print(f"    Next reset        : {stw_notifier.next_reset_local():%Y-%m-%d %H:%M} (your local time)")
+            print()
+            confirmation()
+
+
+def _pick_color(title, current_index, setter):
+    """Color list; the highlighted line is drawn in the color it represents."""
+    options = [f"{i} >> {name}" for i, (name, _) in enumerate(theme.THEMES, 1)]
+    choice = silent_menu(
+        f"----< {title} >----", options, navigation_sounds=True,
+        start=current_index + 1, item_ansi=theme.ansi_for,
+    )
+    if choice is None:
         return
+    setter(choice - 1)
+    clear_console()
+    print(theme.color(f"----< {title} >----"))
+    print()
+    print(f"{theme.ansi_for(choice - 1)}>> Color changed to: {theme.THEMES[choice - 1][0]}\033[0m")
+    print()
+    print("     \033[32mcontinue...\033[0m")
+    msvcrt.getch()
+
+
+def change_theme_menu():
+    while True:
+        options = [
+            f"1 >> Primary color:   {theme.primary_name()}",
+            f"2 >> Auxiliary color: {theme.accent_name()}",
+        ]
+        choice = silent_menu("----< Menu Colors >----", options, navigation_sounds=True)
+        if choice is None:
+            return
+        if choice == 1:
+            _pick_color("Primary Color", theme.get_primary_index(), theme.set_primary_index)
+        elif choice == 2:
+            _pick_color("Auxiliary Color", theme.get_accent_index(), theme.set_accent_index)
 
 
 def test_sounds_menu():
-    options = [f"{i} >> {name}" for i, name in enumerate(sound_files, 1)]
+    names = all_sound_files()
+    options = [f"{i} >> {name}" for i, name in enumerate(names, 1)]
 
     while True:
         choice = silent_menu(
@@ -449,7 +595,7 @@ def test_sounds_menu():
         if choice is None:
             return
 
-        play_sound(f"Sounds/{sound_files[choice - 1]}")
+        play_sound(f"Sounds/{names[choice - 1]}")
 
 
 def media_menu_loop():
@@ -590,7 +736,7 @@ def info():
     clear_console()
     print(theme.color("────────────────────────────────────────────────────────────────────────"))
     print(theme.color(f"                          PINALTUNE {version}"))
-    print("\033[1;34m                       System Management Utility\033[0m")
+    print(theme.accent("                       System Management Utility"))
     print(theme.color("────────────────────────────────────────────────────────────────────────"))
     print()
     print(f" >>  Version: {version}")
@@ -623,15 +769,14 @@ def refresh_explorer():
 # =========================
 
 set_system_volume(volume)  # applies the default volume on startup
-play_sound("Sounds\\intro_load.wav")
-intro()
 play_sound("Sounds\\menu_in.wav")
 
 while True:
 
     choice = menu(
-        "----< Pinalto's Windows Manager >----",
-        build_options
+        "",
+        build_options,
+        header=main_header
     )
 
     # ESC

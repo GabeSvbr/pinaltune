@@ -3,6 +3,7 @@ import sys
 import shutil
 import subprocess
 import winsound
+import theme
 
 # The 'ps1' folder sits next to main.py (one level above 'scripts'),
 # or inside the packaged .exe when frozen with PyInstaller.
@@ -49,7 +50,7 @@ def run_ani_cli():
     """Launches the ani-cli.ps1 installer/manager in an interactive PowerShell session."""
     clear_console()
     bar()
-    print("\033[1;38;2;124;77;255m --> ani-cli\033[0m")
+    print(f"{theme.ansi()} --> ani-cli\033[0m")
     bar()
 
     if not os.path.exists(ANI_CLI_PS1):

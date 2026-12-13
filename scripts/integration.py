@@ -11,7 +11,7 @@ Always prefers the installed .exe files (%LOCALAPPDATA%\Pinaltune) over the
 Python scripts, so the tray / shortcuts never open a "python" window.
 
 Can also be called from build_exe.bat:
-    py scripts\integration.py install-cli | remove-cli | disable-autostart
+    py scripts\integration.py install-cli | remove-cli | disable-autostart | sac-status
 """
 
 import ctypes
@@ -29,11 +29,14 @@ APP_NAME = "Pinaltune"
 UI_EXE = "Pinaltune.exe"
 TRAY_EXE = "PinaltuneTray.exe"
 CLI_NAME = "pinaltune"
+SAC_KEY = r"SYSTEM\CurrentControlSet\Control\CI\Policy"
+SAC_VALUE = "VerifiedAndReputablePolicyState"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 ENV_KEY = "Environment"
 
 INSTALL_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), APP_NAME)
 BIN_DIR = os.path.join(INSTALL_DIR, "bin")
+SOURCE_DIR = os.path.join(INSTALL_DIR, "src")  # copy of the Python source (see use_source_mode)
 CONFIG_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), APP_NAME)
 
 _CREATE_NO_WINDOW = 0x08000000
@@ -61,6 +64,34 @@ def app_dir():
     return _project_dir()
 
 
+# ------------------------------------------------------------------ Smart App Control
+
+def sac_state():
+    """Windows Smart App Control: 'on' (blocks unsigned .exe files), 'evaluation'
+    (not blocking yet), 'off' or 'unknown' (not detected)."""
+    if winreg is None:
+        return "unknown"
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, SAC_KEY, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY
+        ) as key:
+            value, _ = winreg.QueryValueEx(key, SAC_VALUE)
+    except OSError:
+        return "unknown"
+    return {0: "off", 1: "on", 2: "evaluation"}.get(value, "unknown")
+
+
+def use_source_mode():
+    """Smart App Control blocks unsigned programs such as Pinaltune.exe, but it allows
+    the (signed) Python. While it is ON and the installed source copy exists, Pinaltune
+    opens through Python instead of the .exe, so Smart App Control can stay on."""
+    return (
+        not is_frozen()
+        and sac_state() == "on"
+        and os.path.isfile(os.path.join(SOURCE_DIR, "main.py"))
+    )
+
+
 def powershell_exe():
     """Absolute path of Windows PowerShell (avoids resolving it through PATH)."""
     path = os.path.join(
@@ -83,6 +114,8 @@ def _python(windowless):
 def ui_command():
     """(program, arguments) that opens the Pinaltune console UI.
     Uses Pinaltune.exe whenever it exists; the Python script is only a fallback."""
+    if use_source_mode():
+        return _python(False), f'"{os.path.join(SOURCE_DIR, "main.py")}"'
     exe = os.path.join(app_dir(), UI_EXE)
     if is_frozen() or os.path.isfile(exe):
         return exe, ""
@@ -92,6 +125,8 @@ def ui_command():
 def tray_command():
     """(program, arguments) that starts the tray helper.
     Uses PinaltuneTray.exe whenever it exists; the Python script is only a fallback."""
+    if use_source_mode():
+        return _python(True), f'"{os.path.join(SOURCE_DIR, "tray.py")}"'
     exe = os.path.join(app_dir(), TRAY_EXE)
     if is_frozen() or os.path.isfile(exe):
         return exe, ""
@@ -103,7 +138,7 @@ def icon_file():
     exe = os.path.join(app_dir(), UI_EXE)
     if os.path.isfile(exe):
         return exe + ",0"
-    path = os.path.join(_project_dir(), "Sounds", "icon.ico")
+    path = os.path.join(_project_dir(), "icons", "Eva_Icon_Main.ico")
     return path if os.path.isfile(path) else ""
 
 
@@ -244,6 +279,24 @@ def _write_user_path(value, kind):
     _broadcast_env_change()
 
 
+# 'start' (ShellExecute) lets cmd launch an exe that asks for admin. This file is a .cmd, which
+# Smart App Control does not block; with Smart App Control ON (registry value 0x1) it starts
+# the installed Python copy instead of the unsigned .exe.
+_SHIM_TEXT = r'''@echo off
+set "SAC="
+for /f "tokens=3" %%a in ('reg query "HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy" /v VerifiedAndReputablePolicyState 2^>nul ^| find "REG_DWORD"') do set "SAC=%%a"
+if "%SAC%"=="0x1" goto source
+start "" "%~dp0..\@UI_EXE@" %*
+exit /b
+:source
+if exist "%~dp0..\src\main.py" (
+  start "" py -3 "%~dp0..\src\main.py" %*
+) else (
+  start "" "%~dp0..\@UI_EXE@" %*
+)
+'''
+
+
 def is_cli_installed():
     if winreg is None:
         return False
@@ -261,8 +314,7 @@ def install_cli_command():
     os.makedirs(BIN_DIR, exist_ok=True)
     shim = os.path.join(BIN_DIR, CLI_NAME + ".cmd")
     with open(shim, "w", encoding="ascii", newline="") as f:
-        # 'start' (ShellExecute) is what lets cmd launch an exe that asks for admin
-        f.write('@start "" "%~dp0..\\' + UI_EXE + '" %*\r\n')
+        f.write(_SHIM_TEXT.replace("\r\n", "\n").replace("\n", "\r\n").replace("@UI_EXE@", UI_EXE))
 
     value, kind = _read_user_path()
     entries = [p for p in value.split(";") if p.strip()]
@@ -302,6 +354,21 @@ def launch_tray():
         close_fds=True,
     )
     return True
+
+
+def is_tray_running():
+    """True while the tray helper is running (it holds a named mutex)."""
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.OpenMutexW.restype = ctypes.c_void_p
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = k32.OpenMutexW(0x00100000, False, "Pinaltune.Tray.SingleInstance")  # SYNCHRONIZE
+        if handle:
+            k32.CloseHandle(handle)
+            return True
+    except Exception:
+        pass
+    return False
 
 
 def stop_tray():
@@ -380,11 +447,21 @@ if __name__ == "__main__":
         elif action == "remove-cli":
             remove_cli_command()
             print(f"    command '{CLI_NAME}' removed")
+        elif action == "sac-status":
+            state = sac_state()
+            if state == "on":
+                print("    Smart App Control: ON - it blocks unsigned .exe files like Pinaltune.exe.")
+                print("    The 'pinaltune' command (and shortcuts made from it) will open the Python version.")
+            elif state == "evaluation":
+                print("    Smart App Control: evaluation mode - nothing is blocked yet.")
+                print("    If it turns ON, the 'pinaltune' command switches to the Python version by itself.")
+            else:
+                print(f"    Smart App Control: {state} - Pinaltune.exe will be used.")
         elif action == "disable-autostart":
             disable_autostart()
             print("    boot on startup: OFF")
         else:
-            print("usage: integration.py install-cli | remove-cli | disable-autostart")
+            print("usage: integration.py install-cli | remove-cli | disable-autostart | sac-status")
             sys.exit(2)
     except Exception as exc:
         print(f"    [error] {exc}")

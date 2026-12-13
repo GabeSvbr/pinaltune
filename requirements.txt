@@ -3,3 +3,5 @@ pystray
 pillow
 yt-dlp
 gallery-dl
+requests
+beautifulsoup4

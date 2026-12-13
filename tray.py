@@ -8,6 +8,9 @@ notification area (the "^" hidden-icons menu, next to the clock).
   - "Boot on startup"                     -> toggles automatic start on login
   - "Exit tray"                           -> closes this helper
 
+Also runs the STW Notifications check (daily Save the World V-Bucks missions) while that
+option is ON in the Setup Menu.
+
 It runs WITHOUT admin rights on purpose: Windows does not start elevated programs
 at login, and the manager itself asks for UAC when you open it.
 """
@@ -15,16 +18,18 @@ at login, and the manager itself asks for UAC when you open it.
 import ctypes
 import os
 import sys
+import threading
 
 _BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(_BASE_DIR, "scripts"))
 
 import integration
+import stw_notifier
 
 import pystray
 from PIL import Image
 
-version = "2.6"
+version = "2.6.3"
 WINDOW_TITLE_PART = "PinalTune v"
 
 _user32 = ctypes.windll.user32
@@ -95,9 +100,16 @@ def exit_tray(icon, item):
 
 
 def load_icon():
-    path = os.path.join(_BASE_DIR, "Sounds", "icon.ico")
+    """Tray icon: icons/Eva_Icon_Tray.ico (the 64x64 frame of the .ico when it has one)."""
+    path = os.path.join(_BASE_DIR, "icons", "Eva_Icon_Tray.ico")
     try:
-        return Image.open(path).convert("RGBA").resize((64, 64))
+        img = Image.open(path)
+        sizes = img.info.get("sizes") or {img.size}
+        if (64, 64) in sizes:
+            img.size = (64, 64)
+            img.load()
+            return img.convert("RGBA")
+        return img.convert("RGBA").resize((64, 64))
     except Exception:
         # Fallback: plain purple square so the tray never fails to start
         return Image.new("RGBA", (64, 64), (124, 77, 255, 255))
@@ -106,6 +118,11 @@ def load_icon():
 def main():
     if already_running():
         return
+
+    try:  # notifications from the tray are shown as "Pinaltune"
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(stw_notifier.TOAST_AUMID)
+    except Exception:
+        pass
 
     menu = pystray.Menu(
         pystray.MenuItem("Open Pinaltune", open_manager, default=True),
@@ -119,7 +136,23 @@ def main():
     )
 
     icon = pystray.Icon("Pinaltune", load_icon(), f"Pinaltune v{version}", menu)
-    icon.run()
+    stop_stw = threading.Event()
+
+    def notify(title, text):
+        # Windows toast from "Pinaltune" with the Eva icon; the plain balloon is the fallback
+        stw_notifier.notify(title, text, fallback=lambda t, x: icon.notify(x, t))
+
+    def setup(icon):
+        icon.visible = True
+        # STW Notifications: looks at the daily reset (only acts while the option is ON)
+        threading.Thread(
+            target=stw_notifier.daily_loop, args=(notify, stop_stw), daemon=True
+        ).start()
+
+    try:
+        icon.run(setup=setup)
+    finally:
+        stop_stw.set()
 
 
 if __name__ == "__main__":

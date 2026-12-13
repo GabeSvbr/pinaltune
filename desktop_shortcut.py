@@ -10,12 +10,12 @@ import sys
 import time
 import ctypes
 
-version = "2.6"
+version = "2.6.3"
 
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(_BASE_DIR, "scripts"))
 
-import integration
+import integration, theme
 
 
 def clear_console():
@@ -23,14 +23,14 @@ def clear_console():
 
 
 def bar():
-    print("\033[1;38;2;124;77;255m" + "-" * 120 + "\033[0m")
+    print(theme.color("-" * 120))
 
 
 def create_shortcut():
     """Create the Desktop and Start Menu shortcuts for Pinaltune"""
     clear_console()
     bar()
-    print(f"\033[1;38;2;124;77;255m --> Create Shortcuts (Pinaltune v{version})\033[0m")
+    print(f"{theme.ansi()} --> Create Shortcuts (Pinaltune v{version})\033[0m")
     bar()
     print()
 
