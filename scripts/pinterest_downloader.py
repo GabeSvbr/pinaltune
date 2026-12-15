@@ -1,4 +1,5 @@
 import os
+import audio
 import subprocess
 import sys
 import importlib
@@ -16,7 +17,7 @@ def clear_console():
 
 
 def bar():
-    print("\033[1m#========================================================#\033[0m")
+    print(theme.bar_line())
 
 
 def play_sound(filename):
@@ -25,7 +26,7 @@ def play_sound(filename):
     if not os.path.exists(path):
         return
     try:
-        winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        audio.play(path)
     except Exception:
         pass
 
@@ -40,7 +41,7 @@ def play_completion():
     if not os.path.exists(path):
         return
     try:
-        winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        audio.play(path)
     except Exception:
         pass
 
@@ -52,9 +53,7 @@ def arrow_menu(title, options):
 
     while True:
         clear_console()
-        bar()
-        print(f"{theme.ansi()}{title}\033[0m")
-        bar()
+        print(theme.header(title) + "\n")
 
         for i, option in enumerate(options, 1):
             if i == selected:
@@ -140,9 +139,8 @@ def _download(url):
 
 def pinterest_download():
     clear_console()
-    bar()
-    print(f"{theme.ansi()} --> Download Pinterest Image (High Resolution)\033[0m")
-    bar()
+    print(theme.header("----< Download Pinterest Image (High Res) >----"))
+    print()
 
     if not _ensure_gallery_dl():
         return

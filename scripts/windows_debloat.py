@@ -1,4 +1,5 @@
 import ctypes, os, subprocess, time, winreg, sys, shutil, urllib.request, winsound
+import audio
 import theme
 
 _BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -19,7 +20,7 @@ def play_sound(filename):
     if not os.path.exists(path):
         return
     try:
-        winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        audio.play(path)
     except Exception:
         pass
 
@@ -34,7 +35,7 @@ def play_completion():
     if not os.path.exists(path):
         return
     try:
-        winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        audio.play(path)
     except Exception:
         pass
 

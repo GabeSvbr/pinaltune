@@ -1,4 +1,6 @@
-import windows_debloat, subprocess, os, sys, time, msvcrt, winsound, theme, integration, termutil, stw_notifier
+import windows_debloat, fastfetch_tool, subprocess, os, sys, time, msvcrt, winsound, theme, integration, termutil, stw_notifier, winclip
+import audio
+import machine_diagnostics as _diag
 
 _BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SOUNDS_DIR = os.path.join(_BASE_DIR, "Sounds")
@@ -9,7 +11,7 @@ def clear_console():
 
 
 def bar():
-    print("\033[1m#========================================================#\033[0m")
+    print(theme.bar_line())
 
 
 def confirmation():
@@ -23,7 +25,7 @@ def play_sound(filename):
     if not os.path.exists(path):
         return
     try:
-        winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        audio.play(path)
     except Exception:
         pass
 
@@ -78,9 +80,7 @@ PINALTO_CONFIG_STEPS = [
 def _confirm_pinalto_config():
     """Lists what Pinalto's Config does. ENTER continues, any other key goes back."""
     clear_console()
-    bar()
-    print(theme.color(" --> Pinalto's Config"))
-    bar()
+    print(theme.header("----< Pinalto's Config >----"))
     print()
     print(" This will:")
     print()
@@ -108,6 +108,8 @@ def pinalto_configs():
 def copy_to_clipboard(text):
     """Copies text to the Windows clipboard with clip.exe (no PowerShell involved).
     Returns True on success."""
+    if winclip.copy_text(text):  # Unicode-safe clipboard API first
+        return True
     clip = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "clip.exe")
     try:
         subprocess.run(
@@ -123,9 +125,7 @@ def copy_to_clipboard(text):
 def _copy_command(title, command):
     """Copies a PowerShell one-liner to the clipboard so it can be pasted into PowerShell."""
     clear_console()
-    bar()
-    print(theme.color(f" --> {title}"))
-    bar()
+    print(theme.header(f"----< {title} >----"))
     print()
 
     if copy_to_clipboard(command):
@@ -155,9 +155,7 @@ def raphi_debloat():
 
 def create_shortcut():
     clear_console()
-    bar()
-    print(theme.color(" --> Create Shortcuts (Desktop + Start Menu)"))
-    bar()
+    print(theme.header("----< Create Shortcuts (Desktop + Start Menu) >----"))
     print()
 
     try:
@@ -218,6 +216,27 @@ def stw_label():
     return f"STW Notifications: {state}"
 
 
+def stw_sound_label():
+    """Menu text: 'Notification Sounds: ON' (green) / 'Notification Sounds: OFF' (red)."""
+    if stw_notifier.is_sound_enabled():
+        state = f"{_GREEN}ON{_RESET}"
+    else:
+        state = f"{_RED}OFF{_RESET}"
+    return f"Notification Sounds: {state}"
+
+
+def toggle_stw_sound():
+    """Turns the notification sound on/off (the menu label shows the new state).
+    Returns True when the setting changed (the caller plays completion.wav)."""
+    try:
+        stw_notifier.set_sound_enabled(not stw_notifier.is_sound_enabled())
+    except Exception as e:
+        print(f"\033[31m[error] could not change the setting: {e}\033[0m")
+        time.sleep(2)
+        return False
+    return True
+
+
 def toggle_stw_notifications():
     """Turns the daily Save the World V-Bucks notification on/off with no extra screen
     (the menu label shows the new state). The check runs inside the tray icon, so when
@@ -240,6 +259,92 @@ def toggle_stw_notifications():
 
 
 # =========================
+# MACHINE DIAGNOSTICS
+# =========================
+
+def machine_diagnostics(version):
+    """Checks the PC, runs fastfetch in the background and copies the report to the
+    clipboard (Ctrl+V). Returns True when the report was copied."""
+    clear_console()
+    print(theme.header("----< Machine Diagnostics >----"))
+    print()
+
+    colors = {"OK": _GREEN, "WARN": "\033[1;93m", "INFO": "\033[1;96m"}
+
+    def log(message):
+        print(f" \033[33m*\033[0m {message}")
+
+    def show(check):
+        first, *rest = check.detail.split("\n")
+        print(f"  {colors.get(check.status, '')}[{check.status:<4}]{_RESET} {check.label}: {first}")
+        for line in rest:
+            print(f"           {line}")
+
+    result = _diag.run(log, show)
+    print()
+
+    if result["fastfetch_error"]:
+        print(f"\033[1;33m[fastfetch]\033[0m {result['fastfetch_error']}")
+        if result["builtin"]:
+            print("            Using the built-in machine info instead (no fastfetch needed).")
+        print()
+    if result["system_text"].strip():
+        bar()
+        print(result["system_text"].strip())
+        bar()
+        print()
+
+    report = _diag.build_report(
+        version, result["system_text"], result["checks"], result["fastfetch_error"], result["builtin"]
+    )
+    copied = winclip.copy_text(report)
+    if copied:
+        print(f"\033[1;92m[ok]\033[0m Report copied - paste it anywhere with Ctrl+V.")
+    else:
+        print("\033[31m[error] could not copy to the clipboard.\033[0m")
+    print()
+    confirmation()
+    return copied
+
+
+# =========================
+# UNINSTALL FASTFETCH
+# =========================
+
+def uninstall_fastfetch():
+    """Uninstalls fastfetch via winget (and Pinaltune's own portable copy). Returns True on success."""
+    clear_console()
+    print(theme.header("----< Uninstall fastfetch (winget) >----"))
+    print()
+
+    if not fastfetch_tool.find():
+        print("\033[1;93m[info]\033[0m fastfetch is not installed - nothing to remove.")
+        print()
+        confirmation()
+        return False
+
+    answer = input(f"     Uninstall fastfetch? ({_GREEN}y{_RESET}/n): ").strip().lower()
+    print()
+    if answer not in ("y", "yes", "s", "sim"):
+        print("\033[1;92m[ok]\033[0m Cancelled - nothing was removed.")
+        time.sleep(1.2)
+        return False
+
+    try:
+        fastfetch_tool.uninstall(lambda message: print(f" \033[33m*\033[0m {message}"))
+    except fastfetch_tool.FastfetchError as e:
+        print(f"\033[31m[error] {e}\033[0m")
+        print()
+        confirmation()
+        return False
+
+    print("\033[1;92m[ok]\033[0m fastfetch was uninstalled.")
+    print()
+    confirmation()
+    return True
+
+
+# =========================
 # DELETE PINALTUNE
 # =========================
 
@@ -249,9 +354,7 @@ def delete_pinaltune():
     dirs, files = integration.removal_targets()
 
     clear_console()
-    bar()
-    print(f"{_RED} --> Delete Pinaltune{_RESET}")
-    bar()
+    print(theme.header("----< Delete Pinaltune >----", _RED))
     print()
     print(" This will permanently remove:")
     print("   - Boot on startup entry + tray icon")

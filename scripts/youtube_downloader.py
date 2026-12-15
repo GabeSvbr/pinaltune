@@ -1,4 +1,6 @@
 import os
+import audio
+import shutil
 import subprocess
 import sys
 import importlib
@@ -16,7 +18,7 @@ def clear_console():
 
 
 def bar():
-    print("\033[1m#========================================================#\033[0m")
+    print(theme.bar_line())
 
 
 def confirmation():
@@ -29,7 +31,7 @@ def _play_sound_safe(path):
     if not os.path.exists(path):
         return
     try:
-        winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        audio.play(path)
     except Exception:
         pass
 
@@ -45,9 +47,7 @@ def arrow_menu(title, options):
 
     while True:
         clear_console()
-        bar()
-        print(f"{theme.ansi()}{title}\033[0m")
-        bar()
+        print(theme.header(title) + "\n")
 
         for i, option in enumerate(options, 1):
             if i == selected:
@@ -99,6 +99,19 @@ def _ensure_ytdlp():
             return False
 
 
+def _ffmpeg_location():
+    """Folder with ffmpeg.exe: the PATH first, then the copy that ani-cli installs
+    (%LOCALAPPDATA%\\ffmpeg_custom). None when ffmpeg is not installed."""
+    found = shutil.which("ffmpeg")
+    if found:
+        return os.path.dirname(found)
+    base = os.path.join(os.environ.get("LOCALAPPDATA", ""), "ffmpeg_custom")
+    for folder, _dirs, files in os.walk(base):
+        if "ffmpeg.exe" in files:
+            return folder
+    return None
+
+
 def _progress_hook(d):
     if d.get("status") == "downloading":
         pct = d.get("_percent_str", "").strip()
@@ -122,7 +135,11 @@ def _download(url, audio_only=False):
         "no_warnings": True,
     }
 
-    if audio_only:
+    ffmpeg = _ffmpeg_location()
+    if ffmpeg:
+        options["ffmpeg_location"] = ffmpeg
+
+    if audio_only and ffmpeg:
         options.update({
             "format": "bestaudio/best",
             "postprocessors": [{
@@ -131,11 +148,20 @@ def _download(url, audio_only=False):
                 "preferredquality": "192",
             }],
         })
-    else:
+    elif audio_only:
+        # No ffmpeg: converting to MP3 is impossible, so keep the audio as downloaded
+        options["format"] = "bestaudio[ext=m4a]/bestaudio/best"
+        print("\033[1;33m[note] ffmpeg is not installed: the audio is saved as M4A/WEBM, not MP3.\033[0m")
+    elif ffmpeg:
         options.update({
             "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
             "merge_output_format": "mp4",
         })
+    else:
+        # No ffmpeg: video and audio cannot be merged, so take the best single-file MP4
+        options["format"] = "best[ext=mp4]/best"
+        print("\033[1;33m[note] ffmpeg is not installed: the video is limited to the best single-file quality\033[0m")
+        print("\033[1;33m       (usually 720p). Re-run build_exe.bat (or Setup Options > Install/Manage ani-cli) to install ffmpeg.\033[0m")
 
     try:
         with YoutubeDL(options) as ydl:
@@ -148,9 +174,8 @@ def _download(url, audio_only=False):
 
 def youtube_download():
     clear_console()
-    bar()
-    print(f"{theme.ansi()} --> Download YouTube Video\033[0m")
-    bar()
+    print(theme.header("----< Download YouTube Video >----"))
+    print()
 
     if not _ensure_ytdlp():
         return

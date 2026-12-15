@@ -63,6 +63,13 @@ _NAMES = [name for name, _ in THEMES]
 _cache = None  # config.json is read once, not on every color print
 
 
+def reload():
+    """Forgets the cached config, so the next read sees a color changed by another
+    process (the tray's popup uses this to follow the theme chosen in the console)."""
+    global _cache
+    _cache = None
+
+
 def _index_of(name, fallback):
     try:
         return _NAMES.index(name)
@@ -156,3 +163,19 @@ def color(text):
 def accent(text):
     """Text in the auxiliary color."""
     return f"{accent_ansi()}{text}\033[0m"
+
+
+BAR_WIDTH = 64
+
+
+def bar_line():
+    """The menu bar: bold auxiliary-color '=' line."""
+    return accent("=" * BAR_WIDTH)
+
+
+def header(title, title_ansi=None):
+    """Header of every menu / screen: bold title (primary color, or title_ansi) with an
+    auxiliary-color bar above AND below it. Same look as the menus."""
+    code = title_ansi or ansi()
+    bars = bar_line()
+    return f"{bars}\n{code}{title}\033[0m\n{bars}"

@@ -122,6 +122,12 @@ def ui_command():
     return _python(False), f'"{os.path.join(_project_dir(), "main.py")}"'
 
 
+def youtube_command_line():
+    """Full command line that opens the 'Download Youtube Video' prompt (main app, --youtube)."""
+    program, args = ui_command()
+    return " ".join(part for part in (f'"{program}"', args, "--youtube") if part)
+
+
 def tray_command():
     """(program, arguments) that starts the tray helper.
     Uses PinaltuneTray.exe whenever it exists; the Python script is only a fallback."""

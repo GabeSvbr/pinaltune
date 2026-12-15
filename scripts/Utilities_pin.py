@@ -1,4 +1,5 @@
 import os, time, subprocess, ctypes, winsound
+import audio
 
 # Utilities
 
@@ -11,10 +12,7 @@ def play_sound(name):
     if not os.path.exists(path):
         return
     try:
-        winsound.PlaySound(
-            path,
-            winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT
-        )
+        audio.play(path)
     except Exception:
         pass
 

@@ -6,6 +6,7 @@ notification area (the "^" hidden-icons menu, next to the clock).
 
   - Click on the icon / "Open Pinaltune"  -> opens the manager (asks for admin as usual)
   - "Boot on startup"                     -> toggles automatic start on login
+  - "Download Youtube Video"              -> opens a prompt: paste the link, choose MP4/MP3, download
   - "Exit tray"                           -> closes this helper
 
 Also runs the STW Notifications check (daily Save the World V-Bucks missions) while that
@@ -17,6 +18,7 @@ at login, and the manager itself asks for UAC when you open it.
 
 import ctypes
 import os
+import subprocess
 import sys
 import threading
 
@@ -29,7 +31,7 @@ import stw_notifier
 import pystray
 from PIL import Image
 
-version = "2.6.3"
+version = "2.7 TESTE PYGAME"
 WINDOW_TITLE_PART = "PinalTune v"
 
 _user32 = ctypes.windll.user32
@@ -90,6 +92,27 @@ def open_manager(icon=None, item=None):
     )
 
 
+def download_youtube(icon=None, item=None):
+    """Opens the download prompt in its own console window. The app is started with --youtube,
+    which asks for the link, offers MP4/MP3 and downloads. Downloading does not need admin, so
+    the .exe is started as the current user (RunAsInvoker) and no UAC prompt shows up."""
+    environment = os.environ.copy()
+    environment["__COMPAT_LAYER"] = "RunAsInvoker"
+    try:
+        subprocess.Popen(
+            integration.youtube_command_line(),
+            env=environment,
+            cwd=integration.app_dir(),
+            creationflags=0x00000010,  # CREATE_NEW_CONSOLE
+        )
+    except OSError:
+        # Could not start it that way: let Windows start it (may show the UAC prompt)
+        program, args = integration.ui_command()
+        ctypes.windll.shell32.ShellExecuteW(
+            None, "open", program, f"{args} --youtube".strip(), integration.app_dir(), 1
+        )
+
+
 def toggle_startup(icon, item):
     integration.toggle_autostart()
     icon.update_menu()
@@ -119,8 +142,8 @@ def main():
     if already_running():
         return
 
-    try:  # notifications from the tray are shown as "Pinaltune"
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(stw_notifier.TOAST_AUMID)
+    try:  # drops the registry keys / icon the old Windows-toast notification created
+        stw_notifier.cleanup_legacy_toast()
     except Exception:
         pass
 
@@ -131,6 +154,7 @@ def main():
             toggle_startup,
             checked=lambda item: integration.is_autostart_enabled(),
         ),
+        pystray.MenuItem("Download Youtube Video", download_youtube),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Exit tray", exit_tray),
     )
@@ -138,15 +162,11 @@ def main():
     icon = pystray.Icon("Pinaltune", load_icon(), f"Pinaltune v{version}", menu)
     stop_stw = threading.Event()
 
-    def notify(title, text):
-        # Windows toast from "Pinaltune" with the Eva icon; the plain balloon is the fallback
-        stw_notifier.notify(title, text, fallback=lambda t, x: icon.notify(x, t))
-
     def setup(icon):
         icon.visible = True
         # STW Notifications: looks at the daily reset (only acts while the option is ON)
         threading.Thread(
-            target=stw_notifier.daily_loop, args=(notify, stop_stw), daemon=True
+            target=stw_notifier.daily_loop, args=(stw_notifier.notify, stop_stw), daemon=True
         ).start()
 
     try:

@@ -1,4 +1,5 @@
 import os
+import audio
 import sys
 import shutil
 import subprocess
@@ -17,7 +18,7 @@ def clear_console():
 
 
 def bar():
-    print("\033[1m#========================================================#\033[0m")
+    print(theme.bar_line())
 
 
 def play_sound(filename):
@@ -26,7 +27,7 @@ def play_sound(filename):
     if not os.path.exists(path):
         return
     try:
-        winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        audio.play(path)
     except Exception:
         pass
 
@@ -41,7 +42,7 @@ def play_completion():
     if not os.path.exists(path):
         return
     try:
-        winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        audio.play(path)
     except Exception:
         pass
 
@@ -49,9 +50,7 @@ def play_completion():
 def run_ani_cli():
     """Launches the ani-cli.ps1 installer/manager in an interactive PowerShell session."""
     clear_console()
-    bar()
-    print(f"{theme.ansi()} --> ani-cli\033[0m")
-    bar()
+    print(theme.header("----< Install/Manage ani-cli >----"))
 
     if not os.path.exists(ANI_CLI_PS1):
         print(f"\033[31m[error] script not found: {ANI_CLI_PS1}\033[0m")

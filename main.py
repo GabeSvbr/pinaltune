@@ -1,12 +1,14 @@
 import os, time, msvcrt, winsound, subprocess, sys, ctypes, shutil
+from datetime import datetime
 
-version = "2.6.3"
+version = "2.7"
 
 # The 'scripts' folder sits next to this file (or inside the packaged .exe)
 _BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(_BASE_DIR, "scripts"))
 
 import termutil
+import audio
 
 
 def ensure_admin():
@@ -53,14 +55,29 @@ def setup_taskbar():
         pass
 
 
-ensure_admin()
-termutil.set_title(f"PinalTune v{version}")  # after the admin relaunch, so it is set once
+# "--youtube": started by the tray's "Download Youtube Video". Only the download prompt runs,
+# and it does not need administrator rights (no UAC).
+YOUTUBE_MODE = "--youtube" in sys.argv
+
+if not YOUTUBE_MODE:
+    ensure_admin()
+termutil.set_title("Pinaltune - Download Youtube Video" if YOUTUBE_MODE else f"PinalTune v{version}")  # after the admin relaunch, so it is set once
 setup_taskbar()
 termutil.set_window_icon(os.path.join(_BASE_DIR, "icons", "Eva_Icon_Main.ico"))
 
+if YOUTUBE_MODE:
+    import youtube_downloader
+    try:
+        youtube_downloader.youtube_download()
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        input("     continue...")
+    sys.exit(0)
+
 import windows_debloat, setup_menu, youtube_downloader, pinterest_downloader, ani_cli
 import theme
-import stw_notifier, integration
+import stw_notifier, integration, fastfetch_tool, builtin_info
 
 
 def clear_console():
@@ -92,12 +109,17 @@ def adjust_volume_relative(delta):
     set_system_volume(volume + delta)
 
 
-def adjust_volume():
+def adjust_volume(title="Volume Menu", current=None, setter=None):
+    """Volume prompt (0-100). With no arguments it sets the main (menu) volume; the STW
+    Notification Volume uses the same screen with its own current value and setter."""
+    if setter is None:
+        current, setter = volume, set_system_volume
     clear_console()
-    bar()
-    print(f"{theme.ansi()} --> Current volume: {volume}%\033[0m")
-    print(f" {theme.accent_ansi()}Enter the new volume (0-100) or ENTER to cancel:\033[0m")
-    bar()
+    print(sub_header(f"----< {title} >----"))
+    print()
+    print(f"    {theme.ansi()}--> Current volume: {current}%\033[0m")
+    print(f"    {theme.accent_ansi()}Enter the new volume (0-100) or ENTER to cancel:\033[0m")
+    print()
     entry = input("    Volume: ").strip()
     if entry == "":
         return
@@ -111,9 +133,15 @@ def adjust_volume():
         print("\033[31mVolume must be between 0 and 100.\033[0m")
         time.sleep(0.8)
         return
-    set_system_volume(new_volume)
-    print(f"\033[1;92mVolume set to {volume}%\033[0m")
+    new_volume = setter(new_volume)
+    print(f"\033[1;92mVolume set to {new_volume}%\033[0m")
     time.sleep(0.6)
+
+
+def adjust_notification_volume_relative(delta):
+    """Left/right arrows on 'Notification Volume': changes it and previews the sound."""
+    stw_notifier.set_volume(stw_notifier.get_volume() + delta)
+    stw_notifier.play_sound_preview()
 
 
 # =========================
@@ -122,8 +150,12 @@ def adjust_volume():
 
 
 
+BAR_WIDTH = theme.BAR_WIDTH
+
+
 def bar():
-    print(theme.color("-" * 120))
+    """The menu bar: bold auxiliary color, same as the bars around the menu titles."""
+    print(theme.accent("=" * BAR_WIDTH))
 
 
 def play_sound(path):
@@ -132,19 +164,20 @@ def play_sound(path):
         print(f"\033[1;31m[warning] sound not found: {path_full}\033[0m")
         return
     try:
-        winsound.PlaySound(
-            path_full,
-            winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT
-        )
+        audio.play(path_full)
     except Exception as e:
         print(f"\033[1;31m[warning] failed to play sound ({path_full}): {e}\033[0m")
 
 
 def main_header():
-    """Header of the main menu: bold auxiliary-color bars around a bold primary-color title."""
-    bars = theme.accent("=" * 64)
-    title = theme.color(f"----< Pinalto's Windows Manager |  v{version} >----")
-    return f"{bars}\n{title}\n{bars}"
+    """Header of the main menu."""
+    return sub_header(f"----< Pinalto's Windows Manager |  v{version} >----")
+
+
+def sub_header(title):
+    """Header of the main menu and of every submenu / screen: a bold primary-color title
+    with a bold auxiliary-color bar above AND below it."""
+    return theme.header(title)
 
 
 def menu(title, options, header=None):
@@ -155,7 +188,7 @@ def menu(title, options, header=None):
 
         clear_console()
 
-        print((header() if header else theme.color(title)) + "\n")
+        print((header() if header else sub_header(title)) + "\n")
 
         for i, option in enumerate(items, 1):
             if i == selected:
@@ -184,7 +217,9 @@ def menu(title, options, header=None):
                 selected += 1
 
             elif key == b'K':  # left arrow
-                if "Volume" in items[selected - 1]:
+                if "Notification Volume" in items[selected - 1]:
+                    adjust_notification_volume_relative(-10)
+                elif "Volume" in items[selected - 1]:
                     adjust_volume_relative(-10)
                     play_sound(r"Sounds/menu_down_up.wav")
                 else:
@@ -192,7 +227,9 @@ def menu(title, options, header=None):
                     return None
 
             elif key == b'M':  # right arrow
-                if "Volume" in items[selected - 1]:
+                if "Notification Volume" in items[selected - 1]:
+                    adjust_notification_volume_relative(10)
+                elif "Volume" in items[selected - 1]:
                     adjust_volume_relative(10)
                     play_sound(r"Sounds/menu_down_up.wav")
                 else:
@@ -243,10 +280,11 @@ def build_setup_options():
         "2 >> irm https://christitus.com/win | iex",
         "3 >> & ([scriptblock]::Create((irm https://debloat.raphi.re/)))",
         "4 >> Create Shortcuts (Desktop + Start Menu)",
-        "5 >> Install/Manage ani-cli",
-        f"6 >> {setup_menu.autostart_label()}",
-        f"7 >> {setup_menu.stw_label()}",
-        "8 >> Delete Pinaltune"
+        "5 >> Machine Diagnostics",
+        "6 >> Install/Manage ani-cli",
+        f"7 >> {setup_menu.autostart_label()}",
+        f"8 >> {setup_menu.stw_label()}",
+        "9 >> Delete Pinaltune"
     ]
 
 
@@ -254,16 +292,21 @@ customization_options = [
     "1 >> Test Sounds",
     "2 >> Menu Colors",
     "3 >> Copy Git Clone",
-    "4 >> STW Notification Tests"
+    "4 >> STW Notification Options",
+    "5 >> Uninstall fastfetch (winget)"
 ]
 
-stw_test_options = [
-    "1 >> Notification: with V-Bucks missions (fake)",
-    "2 >> Notification: no V-Bucks missions (fake)",
-    "3 >> Notification: real data from the site",
-    "4 >> Run the tray's daily check now",
-    "5 >> Show STW status"
-]
+def build_stw_options():
+    return [
+        "1 >> Notification: with V-Bucks missions (fake)",
+        "2 >> Notification: no V-Bucks missions (fake)",
+        "3 >> Notification: real data from the site",
+        "4 >> Run the tray's daily check now",
+        "5 >> Show STW status",
+        "6 >> Notification: stack test (5 popups)",
+        f"7 >> Notification Volume ({stw_notifier.get_volume()}%)",
+        f"8 >> {setup_menu.stw_sound_label()}",
+    ]
 
 media_options = [
     "1 >> ani-cli",
@@ -305,7 +348,7 @@ def silent_menu(title, options, navigation_sounds=False, start=1, item_ansi=None
 
         clear_console()
 
-        print(theme.color(title) + "\n")
+        print(sub_header(title) + "\n")
 
         for i, option in enumerate(items, 1):
             if i == selected:
@@ -382,15 +425,18 @@ def setup_menu_loop():
             setup_menu.create_shortcut()
             setup_menu.play_completion()
         elif choice == 5:
+            if setup_menu.machine_diagnostics(version):
+                setup_menu.play_completion()
+        elif choice == 6:
             ani_cli.run_ani_cli()
             continue
-        elif choice == 6:
+        elif choice == 7:
             if setup_menu.toggle_autostart():
                 setup_menu.play_completion()
-        elif choice == 7:
+        elif choice == 8:
             if setup_menu.toggle_stw_notifications():
                 setup_menu.play_completion()
-        elif choice == 8:
+        elif choice == 9:
             if setup_menu.delete_pinaltune():
                 sys.exit(0)
 
@@ -412,6 +458,9 @@ def customization_menu_loop():
             copy_git_clone()
         elif choice == 4:
             stw_test_menu()
+        elif choice == 5:
+            if setup_menu.uninstall_fastfetch():
+                setup_menu.play_completion()
 
 
 def copy_git_clone():
@@ -426,7 +475,7 @@ def copy_git_clone():
             capture_output=True
         )
         clear_console()
-        print(theme.color("----< Copy Git Clone >----"))
+        print(sub_header("----< Copy Git Clone >----"))
         print()
         print(f"    \033[1;92m✓ Copied to clipboard:\033[0m")
         print(f"    {git_command}")
@@ -435,7 +484,7 @@ def copy_git_clone():
         msvcrt.getch()
     except Exception as e:
         clear_console()
-        print(theme.color("----< Copy Git Clone >----"))
+        print(sub_header("----< Copy Git Clone >----"))
         print()
         print(f"    \033[1;31m✗ Error copying to clipboard: {e}\033[0m")
         print()
@@ -445,31 +494,66 @@ def copy_git_clone():
 
 def _stw_test_screen(title):
     clear_console()
-    print(theme.color(f"----< {title} >----"))
+    print(sub_header(f"----< {title} >----"))
     print()
 
 
 def _stw_show(title, text):
-    """Shows the notification and tells what to expect on screen."""
+    """Shows the notification popup and tells what to expect on screen."""
     print(f"    Notification:  \033[1;92m{title}\033[0m")
     for line in text.split("\n"):
         print(f"                   \033[1;92m{line}\033[0m")
     print()
     print("    Sending it now... look at the bottom-right corner.")
     try:
-        route = stw_notifier.show_notification(title, text)
-        if route == "toast":
-            print("    Sent as a Windows notification (sender: Pinaltune, with the Eva icon).")
-        else:
-            print("    \033[33mThe Windows notification failed, so the simple balloon was used (no image).\033[0m")
+        stw_notifier.show_notification(title, text)
+        print("    Popup shown (6 seconds; click it to close, mouse over it to pause).")
     except Exception as e:
-        print(f"    \033[1;31m✗ Could not show the notification: {e}\033[0m")
-    print("    If nothing shows up: Windows Settings > System > Notifications, and turn off Focus assist.")
+        print(f"    \033[1;31m✗ Could not show the popup: {e}\033[0m")
+
+
+def _stw_status_lines():
+    settings = stw_notifier.load_settings()
+    on = "\033[1;92mON\033[0m" if settings["enabled"] else "\033[1;91mOFF\033[0m"
+    tray = "\033[1;92mrunning\033[0m" if integration.is_tray_running() else "\033[1;91mnot running\033[0m"
+    sound = "\033[1;92mON\033[0m" if settings["sound"] else "\033[1;91mOFF\033[0m"
+    now = datetime.now()
+    return [
+        f"    Local time        : {theme.color(now.strftime('%H:%M:%S'))}  ({now:%Y-%m-%d})",
+        f"    STW Notifications : {on}",
+        f"    Tray icon         : {tray}",
+        f"    Sound             : {sound}  (volume {settings['volume']}%)",
+        f"    Last notified day : {settings['last_day'] or '-'} (UTC)",
+        f"    Last site check   : {settings['last_check'] or '-'} (UTC)",
+        f"    Last error        : {settings['last_error'] or '-'}",
+        f"    Next reset        : {stw_notifier.next_reset_local():%Y-%m-%d %H:%M} (your local time)",
+    ]
+
+
+def _stw_status_screen():
+    """STW status with a live local-time clock; any key goes back."""
+    _stw_test_screen("STW status")
+    while msvcrt.kbhit():
+        msvcrt.getch()
+    while True:
+        out = "\033[H" + sub_header("----< STW status >----") + "\033[K\n\033[K\n"
+        out += "".join(line + "\033[K\n" for line in _stw_status_lines())
+        out += "\033[K\n     \033[32mcontinue... (any key)\033[0m\033[K"
+        sys.stdout.write(out)
+        sys.stdout.flush()
+        for _ in range(10):  # wait up to 1s, reacting at once to a key
+            if msvcrt.kbhit():
+                key = msvcrt.getch()
+                if key in (b"\x00", b"\xe0"):
+                    msvcrt.getch()
+                play_sound("Sounds/menu_back.wav")
+                return
+            time.sleep(0.1)
 
 
 def stw_test_menu():
     while True:
-        choice = menu("----< STW Notification Tests >----", stw_test_options)
+        choice = menu("----< STW Notification Options >----", build_stw_options)
 
         if choice is None:
             return
@@ -533,18 +617,30 @@ def stw_test_menu():
             confirmation()
 
         elif choice == 5:
-            _stw_test_screen("STW status")
-            settings = stw_notifier.load_settings()
-            on = "\033[1;92mON\033[0m" if settings["enabled"] else "\033[1;91mOFF\033[0m"
-            tray = "\033[1;92mrunning\033[0m" if integration.is_tray_running() else "\033[1;91mnot running\033[0m"
-            print(f"    STW Notifications : {on}")
-            print(f"    Tray icon         : {tray}")
-            print(f"    Last notified day : {settings['last_day'] or '-'} (UTC)")
-            print(f"    Last site check   : {settings['last_check'] or '-'} (UTC)")
-            print(f"    Last error        : {settings['last_error'] or '-'}")
-            print(f"    Next reset        : {stw_notifier.next_reset_local():%Y-%m-%d %H:%M} (your local time)")
+            _stw_status_screen()
+
+        elif choice == 6:
+            _stw_test_screen("Test: stack of 5 popups")
+            print("    Sending 5 popups, one every 0.4s. Only 4 fit on screen at once, so the")
+            print("    oldest one closes by itself and the others move to make room.")
+            print()
+            for i in range(1, 6):
+                try:
+                    stw_notifier.show_notification(f"Stack test {i} of 5", "Daily Quests:\n(124) - Twine Peaks\n(64) - Canny Valley")
+                except Exception as e:
+                    print(f"    \033[1;31m✗ Could not show popup {i}: {e}\033[0m")
+                    break
+                time.sleep(0.4)
             print()
             confirmation()
+
+        elif choice == 7:
+            adjust_volume("Notification Volume", stw_notifier.get_volume(), stw_notifier.set_volume)
+            stw_notifier.play_sound_preview()
+
+        elif choice == 8:
+            if setup_menu.toggle_stw_sound():
+                setup_menu.play_completion()
 
 
 def _pick_color(title, current_index, setter):
@@ -558,7 +654,7 @@ def _pick_color(title, current_index, setter):
         return
     setter(choice - 1)
     clear_console()
-    print(theme.color(f"----< {title} >----"))
+    print(sub_header(f"----< {title} >----"))
     print()
     print(f"{theme.ansi_for(choice - 1)}>> Color changed to: {theme.THEMES[choice - 1][0]}\033[0m")
     print()
@@ -621,8 +717,8 @@ def update():
     t = time.time()
     clear_console()
 
-    print(theme.color("\n                  --- Updating ---                          "))
-    bar()
+    print(sub_header("----< Update Windows >----"))
+    print()
     print(f"{theme.ansi()}Searching for available packages...\033[0m")
     print()
 
@@ -638,9 +734,9 @@ def update():
         print()
         bar()
         if result.returncode == 0:
-            print("\033[1;92m[ok] Update done.\033[0m")
+            print("\033[1;92m     Update Complete\033[0m")
         else:
-            print("\033[1;91m[error] Some updates failed.\033[0m")
+            print("\033[1;91m     [error] Some updates failed.\033[0m")
 
     except FileNotFoundError:
         print("\033[1;91m[error] winget not found.\033[0m")
@@ -649,7 +745,7 @@ def update():
         print(f"\033[1;91m[error] update: {e}\033[0m")
 
     bar()
-    print(f"\033[1;93mElapsed time: {time.time() - t:.4f}\033[0m")
+    print(f"\033[1;93m               Elapsed time: {time.time() - t:.4f}\033[0m")
     bar()
     confirmation()
 
@@ -661,91 +757,51 @@ def get_info():
     play_sound("Sounds\\completion.wav")
     clear_console()
 
-    print(theme.color(" --- FASTFETCH --- "))
-    bar()
-
-    # Checks if fastfetch is available in PATH
-    if shutil.which("fastfetch") is None:
-        print("\033[1;33m[info] Fastfetch not found. Installing automatically...\033[0m")
-        try:
-            install = subprocess.run(
-                ["winget", "install", "-e", "--id", "Fastfetch-cli.Fastfetch",
-                 "--silent", "--accept-source-agreements", "--accept-package-agreements"],
-                capture_output=True,
-                text=True,
-                shell=False
-            )
-            if install.returncode == 0:
-                print("\033[1;92m[ok] Fastfetch installed successfully.\033[0m")
-            else:
-                print("\033[1;31m[error] Failed to install Fastfetch automatically.\033[0m")
-                if install.stderr:
-                    print(install.stderr)
-                bar()
-                confirmation()
-                return
-        except FileNotFoundError:
-            print("\033[1;31m[error] Winget is not available on this system.\033[0m")
-            print("Install winget or Fastfetch manually to continue.")
-            bar()
-            confirmation()
-            return
-
-        # Reloads PATH inside this same process/session so the newly
-        # installed binary can be found without restarting the app
-        os.environ["PATH"] = (
-            subprocess.run(
-                ["powershell", "-NoProfile", "-Command",
-                 "[System.Environment]::GetEnvironmentVariable('Path','Machine') + ';' + "
-                 "[System.Environment]::GetEnvironmentVariable('Path','User')"],
-                capture_output=True, text=True
-            ).stdout.strip()
-        )
-
-        if shutil.which("fastfetch") is None:
-            print("\033[1;31m[warning] Fastfetch was installed but isn't visible in PATH yet.\033[0m")
-            print("You may need to restart Pinaltune for it to be detected.")
-            bar()
-            confirmation()
-            return
+    print(sub_header("----< Fastfetch >----"))
+    print()
 
     try:
-        result = subprocess.run(
-            [
-                "fastfetch",
-                "--structure-disabled",
-                "locale:battery:terminalfont:terminal:wmtheme:wm:shell:packages:de:colors"
-            ],
-            capture_output=True,
-            text=True,
-            shell=False
-        )
-        if result.returncode == 0:
-            print(result.stdout)
-        else:
-            print("\033[1;31m[error] Fastfetch could not be executed.\033[0m")
-            if result.stderr:
-                print(result.stderr)
-    except FileNotFoundError:
-        print("\033[1;31m[error] Fastfetch is not installed or is not in PATH.\033[0m")
+        # Finds fastfetch, or installs it (GitHub zip first, winget as a fallback)
+        already_installed = bool(fastfetch_tool.find())
+        path = fastfetch_tool.ensure(lambda message: print(f"\033[1;33m[info] {message}\033[0m"))
+        if not already_installed:
+            # it was just downloaded: wipe the "installing..." messages and show only fastfetch
+            clear_console()
+            print(sub_header("----< Fastfetch >----"))
+            print()
+        print(fastfetch_tool.run(
+            path,
+            ["--structure-disabled", "locale:battery:terminalfont:terminal:wmtheme:wm:shell:packages:de:colors"],
+        ))
+    except fastfetch_tool.FastfetchError as e:
+        print(f"\033[1;31m[error] {e}\033[0m")
+        # fastfetch.exe could not be installed or started (it is unsigned, so Smart App Control
+        # or an antivirus may block it): show the built-in machine info instead
+        text = builtin_info.info_text()
+        if text.strip():
+            print()
+            print("\033[1;33mShowing the built-in machine info instead (no fastfetch needed):\033[0m")
+            print()
+            print(text)
 
     bar()
     confirmation()
 
 def info():
     clear_console()
-    print(theme.color("────────────────────────────────────────────────────────────────────────"))
-    print(theme.color(f"                          PINALTUNE {version}"))
-    print(theme.accent("                       System Management Utility"))
-    print(theme.color("────────────────────────────────────────────────────────────────────────"))
+    print(sub_header("----< Info >----"))
     print()
-    print(f" >>  Version: {version}")
-    print(" >>  Platform: Windows")
-    print(" >>  Creator: pinalto")
-    print(" >>  Repo: https://github.com/GabeSvbr/pinaltune")
-    print(" >>  Languages: Python, PowerShell")
+    rows = [
+        ("Name", "Pinaltune - System Management Utility"),
+        ("Version", version),
+        ("Platform", "Windows"),
+        ("Creator", "pinalto"),
+        ("Repo", "https://github.com/GabeSvbr/pinaltune"),
+        ("Languages", "Python, PowerShell"),
+    ]
+    for label, value in rows:
+        print(f"    {label:<10} : {theme.color(value)}")
     print()
-    print(theme.color("────────────────────────────────────────────────────────────────────────"))
     confirmation()
 
 

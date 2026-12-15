@@ -1,6 +1,7 @@
 pyinstaller
 pystray
 pillow
+pygame-ce
 yt-dlp
 gallery-dl
 requests
