@@ -11,7 +11,7 @@ Always prefers the installed .exe files (%LOCALAPPDATA%\Pinaltune) over the
 Python scripts, so the tray / shortcuts never open a "python" window.
 
 Can also be called from build_exe.bat:
-    py scripts\integration.py install-cli | remove-cli | disable-autostart | sac-status
+    py scripts\integration.py install-cli | remove-cli | disable-autostart | autostart-status | sac-status
 """
 
 import ctypes
@@ -19,6 +19,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 try:
     import winreg
@@ -32,6 +33,9 @@ CLI_NAME = "pinaltune"
 SAC_KEY = r"SYSTEM\CurrentControlSet\Control\CI\Policy"
 SAC_VALUE = "VerifiedAndReputablePolicyState"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+# Windows keeps a second, hidden "approved" flag per startup entry (the Startup apps page of
+# Settings / Task Manager). If it says "disabled", the Run entry is IGNORED at login.
+APPROVED_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 ENV_KEY = "Environment"
 
 INSTALL_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), APP_NAME)
@@ -111,6 +115,17 @@ def _python(windowless):
     return exe
 
 
+def classic_console(program, args=""):
+    """Wraps a command so it opens in the CLASSIC console window (conhost.exe) instead of the
+    default terminal (Windows Terminal). Only the classic window lets the program give itself its
+    own icon (Windows Terminal always shows its own icon), and it is where the bold-font fix
+    works. Returns (program, args) unchanged when conhost.exe is not found."""
+    conhost = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "conhost.exe")
+    if not os.path.isfile(conhost):
+        return program, args
+    return conhost, " ".join(part for part in (f'"{program}"', args) if part)
+
+
 def ui_command():
     """(program, arguments) that opens the Pinaltune console UI.
     Uses Pinaltune.exe whenever it exists; the Python script is only a fallback."""
@@ -155,34 +170,222 @@ def _run_value():
     return f'"{program}" {args}'.strip()
 
 
-def is_autostart_enabled():
+def _approved_state():
+    """None when Windows has no 'approved' flag for the entry, else True (enabled) / False
+    (disabled in Settings > Startup apps, Task Manager, or by Windows itself)."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, APPROVED_KEY, 0, winreg.KEY_READ) as key:
+            data, _ = winreg.QueryValueEx(key, APP_NAME)
+        return not (data and data[0] & 1)  # first byte: 02 / 06 = enabled, 03 = disabled
+    except OSError:
+        return None
+
+
+# Boot on startup uses TWO independent methods, so one tool that cleans the other cannot stop it
+# (a Windows "tweaker" removed the HKCU Run entry of Steam and Pinaltune, while programs that start
+# through Task Scheduler kept working):
+#   1. the HKCU Run entry (+ the "approved" flag)     2. a Task Scheduler task "At log on"
+# Both start the same tray; the tray allows only one instance, so running twice is harmless.
+
+TASK_NAME = "Pinaltune Tray"
+TASK_TREE_KEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree" + "\\" + TASK_NAME
+_task_cache = {"time": 0.0, "value": False}
+
+
+def _schtasks(*args):
+    """Runs schtasks.exe. Returns (success, text)."""
+    try:
+        result = subprocess.run(
+            ["schtasks", *args], capture_output=True, text=True,
+            creationflags=_CREATE_NO_WINDOW, timeout=30,
+        )
+        return result.returncode == 0, (result.stdout + result.stderr).strip()
+    except Exception as e:
+        return False, str(e)
+
+
+def task_exists():
+    """True when the logon task exists. Reads the registry (instant, the menu asks on every key
+    press); only if that is not readable, asks schtasks and remembers the answer for a few seconds."""
     if winreg is None:
         return False
     try:
+        winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, TASK_TREE_KEY, 0,
+                       winreg.KEY_READ | winreg.KEY_WOW64_64KEY).Close()
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        pass
+    now = time.monotonic()
+    if now - _task_cache["time"] > 5:
+        _task_cache.update(time=now, value=_schtasks("/query", "/tn", TASK_NAME)[0])
+    return _task_cache["value"]
+
+
+def _task_xml():
+    from xml.sax.saxutils import escape
+
+    user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}".strip("\\")
+    program, args = tray_command()
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Starts the Pinaltune tray icon when you log in.</Description></RegistrationInfo>
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{escape(user)}</UserId>
+      <Delay>PT15S</Delay>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{escape(user)}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{escape(program)}</Command>
+      <Arguments>{escape(args)}</Arguments>
+      <WorkingDirectory>{escape(app_dir())}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>
+"""
+
+
+def create_task():
+    """Creates (or replaces) the logon task for the current user, running with NORMAL rights.
+    Returns True on success. Without admin it can be refused on some PCs (see enable_autostart)."""
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    path = os.path.join(CONFIG_DIR, "tray_task.xml")
+    try:
+        with open(path, "w", encoding="utf-16") as f:
+            f.write(_task_xml())
+        ok, _ = _schtasks("/create", "/tn", TASK_NAME, "/xml", path, "/f")
+        return ok
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def delete_task():
+    """Removes the logon task. True when it is gone."""
+    if not task_exists():
+        return True
+    _schtasks("/delete", "/tn", TASK_NAME, "/f")
+    _task_cache["time"] = 0.0
+    return not task_exists()
+
+
+def _approved_state():
+    """None when Windows has no 'approved' flag for the entry, else True (enabled) / False
+    (disabled in Settings > Startup apps, Task Manager, or by Windows itself)."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, APPROVED_KEY, 0, winreg.KEY_READ) as key:
+            data, _ = winreg.QueryValueEx(key, APP_NAME)
+        return not (data and data[0] & 1)  # first byte: 02 / 06 = enabled, 03 = disabled
+    except OSError:
+        return None
+
+
+def _run_entry_works():
+    """True when the HKCU Run entry exists AND Windows will really run it."""
+    try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_READ) as key:
             winreg.QueryValueEx(key, APP_NAME)
-        return True
     except OSError:
         return False
+    return _approved_state() is not False
+
+
+def _write_run_entry():
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_SZ, _run_value())
+    # also clear a leftover "disabled" flag: with it Windows silently skips the entry at login
+    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, APPROVED_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_BINARY, bytes([2]) + bytes(11))
+
+
+def is_autostart_enabled():
+    """True when ANY of the two methods will start the tray at login."""
+    if winreg is None:
+        return False
+    return _run_entry_works() or task_exists()
 
 
 def enable_autostart():
     if winreg is None:
         return False
-    with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
-        winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_SZ, _run_value())
+    _write_run_entry()
+    if not create_task():
+        # Some PCs only allow creating a logon task as Administrator: ask once (UAC), just for this
+        import elevate
+        if not elevate.is_admin():
+            elevate.run_elevated("autostart-on")
     return True
 
 
 def disable_autostart():
     if winreg is None:
         return False
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
-            winreg.DeleteValue(key, APP_NAME)
-    except OSError:
-        pass
+    for subkey in (RUN_KEY, APPROVED_KEY):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
+                winreg.DeleteValue(key, APP_NAME)
+        except OSError:
+            pass
+    if not delete_task():
+        import elevate  # a task created as Administrator can only be removed as Administrator
+        if not elevate.is_admin():
+            elevate.run_elevated("autostart-off")
     return True
+
+
+def repair_autostart():
+    """Called by the tray every time it starts: if Boot on startup is ON but one of the two
+    methods was removed (by a cleaner / tweaker tool), it puts it back, silently."""
+    if winreg is None:
+        return
+    run_ok, task_ok = _run_entry_works(), task_exists()
+    if task_ok and not run_ok and _approved_state() is None:
+        _write_run_entry()  # the Run entry vanished (no "disabled" flag): restore it
+    elif run_ok and not task_ok:
+        create_task()       # also covers upgrades from older versions (Run entry only)
+
+
+def autostart_report():
+    """Text that explains why 'Boot on startup' might not work (python integration.py autostart-status)."""
+    lines = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_READ) as key:
+            value, _ = winreg.QueryValueEx(key, APP_NAME)
+        lines.append(f"Run entry          : {value}")
+        path = value.split('"')[1] if value.startswith('"') else value.split(" ")[0]
+        lines.append(f"Program exists     : {os.path.isfile(path)}  ({path})")
+    except OSError:
+        lines.append("Run entry          : (none)")
+    state = _approved_state()
+    lines.append("Windows approval   : " + {None: "no flag (ok)", True: "enabled", False: "DISABLED (Settings > Apps > Startup)"}[state])
+    lines.append(f"Logon task         : {'present' if task_exists() else '(none)'}  ({TASK_NAME})")
+    lines.append(f"Boot on startup    : {'ON' if is_autostart_enabled() else 'OFF'}")
+    lines.append(f"Smart App Control  : {sac_state()}")
+    lines.append(f"Tray running now   : {is_tray_running()}")
+    lines.append(f"Tray log           : {os.path.join(CONFIG_DIR, 'tray.log')}")
+    return "\n".join(lines)
 
 
 def toggle_autostart():
@@ -200,25 +403,27 @@ def _ps_quote(value):
     return "'" + value.replace("'", "''") + "'"
 
 
-def _create_shortcut(special_folder):
-    """Creates Pinaltune.lnk in a WScript special folder ('Desktop' or 'Programs')."""
+def create_shortcuts():
+    """Creates the Desktop and Start Menu shortcuts (one PowerShell for both).
+    Returns the created paths."""
     target, arguments = ui_command()
     icon = icon_file()
 
     ps = f"""
 $W = New-Object -ComObject WScript.Shell
-$folder = $W.SpecialFolders({_ps_quote(special_folder)})
-$lnk = Join-Path $folder 'Pinaltune.lnk'
-$s = $W.CreateShortcut($lnk)
-$s.TargetPath = {_ps_quote(target)}
-$s.Arguments = {_ps_quote(arguments)}
-$s.WorkingDirectory = {_ps_quote(app_dir())}
+foreach ($f in 'Desktop','Programs') {{
+    $lnk = Join-Path $W.SpecialFolders($f) 'Pinaltune.lnk'
+    $s = $W.CreateShortcut($lnk)
+    $s.TargetPath = {_ps_quote(target)}
+    $s.Arguments = {_ps_quote(arguments)}
+    $s.WorkingDirectory = {_ps_quote(app_dir())}
 """
     if icon:
-        ps += f"$s.IconLocation = {_ps_quote(icon)}\n"
-    ps += """$s.Description = 'Pinaltune'
-$s.Save()
-Write-Output $lnk
+        ps += f"    $s.IconLocation = {_ps_quote(icon)}\n"
+    ps += """    $s.Description = 'Pinaltune'
+    $s.Save()
+    Write-Output $lnk
+}
 """
     result = subprocess.run(
         [powershell_exe(), "-NoProfile", "-Command", ps],
@@ -226,12 +431,7 @@ Write-Output $lnk
     )
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "PowerShell failed")
-    return result.stdout.strip()
-
-
-def create_shortcuts():
-    """Creates the Desktop and Start Menu shortcuts. Returns the created paths."""
-    return [_create_shortcut("Desktop"), _create_shortcut("Programs")]
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
 def remove_shortcuts():
@@ -463,11 +663,13 @@ if __name__ == "__main__":
                 print("    If it turns ON, the 'pinaltune' command switches to the Python version by itself.")
             else:
                 print(f"    Smart App Control: {state} - Pinaltune.exe will be used.")
+        elif action == "autostart-status":
+            print(autostart_report())
         elif action == "disable-autostart":
             disable_autostart()
             print("    boot on startup: OFF")
         else:
-            print("usage: integration.py install-cli | remove-cli | disable-autostart | sac-status")
+            print("usage: integration.py install-cli | remove-cli | disable-autostart | autostart-status | sac-status")
             sys.exit(2)
     except Exception as exc:
         print(f"    [error] {exc}")

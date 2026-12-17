@@ -10,7 +10,7 @@ import sys
 import time
 import ctypes
 
-version = "2.7 TESTE PYGAME"
+version = "2.8"
 
 _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(_BASE_DIR, "scripts"))

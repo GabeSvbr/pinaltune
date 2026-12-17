@@ -1,7 +1,7 @@
 import os, time, msvcrt, winsound, subprocess, sys, ctypes, shutil
 from datetime import datetime
 
-version = "2.7"
+version = "2.8"
 
 # The 'scripts' folder sits next to this file (or inside the packaged .exe)
 _BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -9,34 +9,6 @@ sys.path.insert(0, os.path.join(_BASE_DIR, "scripts"))
 
 import termutil
 import audio
-
-
-def ensure_admin():
-    """Makes sure the program always runs as Administrator.
-    If it isn't elevated, it relaunches itself asking for UAC and closes this instance."""
-    try:
-        is_admin = ctypes.windll.shell32.IsUserAnAdmin()
-    except Exception:
-        is_admin = False
-
-    if is_admin:
-        return
-
-    # Packaged .exe: sys.argv[0] is the .exe itself, so only forward the real arguments
-    argv = sys.argv[1:] if getattr(sys, "frozen", False) else sys.argv
-    params = " ".join(f'"{arg}"' for arg in argv)
-    result = ctypes.windll.shell32.ShellExecuteW(
-        None, "runas", sys.executable, params, None, 1
-    )
-
-    if result > 32:
-        # UAC accepted: the elevated instance was already opened, close this one
-        sys.exit()
-    else:
-        # User clicked "No" on UAC (or it failed for another reason)
-        print("\033[1;31m[warning] Elevation to Administrator canceled/denied.\033[0m")
-        print("\033[1;31m         Some functions may fail without admin privileges.\033[0m")
-        time.sleep(1.5)
 
 
 def confirmation():
@@ -59,9 +31,21 @@ def setup_taskbar():
 # and it does not need administrator rights (no UAC).
 YOUTUBE_MODE = "--youtube" in sys.argv
 
-if not YOUTUBE_MODE:
-    ensure_admin()
-termutil.set_title("Pinaltune - Download Youtube Video" if YOUTUBE_MODE else f"PinalTune v{version}")  # after the admin relaunch, so it is set once
+# "--admin-task <name>": a second, elevated copy started by scripts/elevate.py for the few things
+# that need Administrator (the normal program does NOT run as admin any more).
+ADMIN_TASK = None
+if "--admin-task" in sys.argv and sys.argv.index("--admin-task") + 1 < len(sys.argv):
+    ADMIN_TASK = sys.argv[sys.argv.index("--admin-task") + 1]
+
+if YOUTUBE_MODE:
+    _title = "Pinaltune - Download Youtube Video"
+elif ADMIN_TASK:
+    _title = "Pinaltune - Administrator task"
+else:
+    _title = f"PinalTune v{version}"
+termutil.set_title(_title)
+termutil.enable_vt()
+termutil.force_bold_font()  # bold text also in the classic cmd window (not only Windows Terminal)
 setup_taskbar()
 termutil.set_window_icon(os.path.join(_BASE_DIR, "icons", "Eva_Icon_Main.ico"))
 
@@ -75,9 +59,9 @@ if YOUTUBE_MODE:
         input("     continue...")
     sys.exit(0)
 
-import windows_debloat, setup_menu, youtube_downloader, pinterest_downloader, ani_cli
+import windows_debloat, setup_menu, youtube_downloader, ani_cli
 import theme
-import stw_notifier, integration, fastfetch_tool, builtin_info
+import stw_notifier, integration, fastfetch_tool, builtin_info, winclip, elevate
 
 
 def clear_console():
@@ -186,22 +170,25 @@ def menu(title, options, header=None):
     while True:
         items = options() if callable(options) else options
 
-        clear_console()
+        frame = []
 
-        print((header() if header else sub_header(title)) + "\n")
+        frame.append((header() if header else sub_header(title)) + "\n")
 
         for i, option in enumerate(items, 1):
             if i == selected:
                 if "Shutdown /s /f /t 0" in option:
-                    print(f"        \033[1;38;2;255;0;0m➜ {option}\033[0m")
+                    frame.append(f"        \033[1;38;2;255;0;0m➜ {option}\033[0m")
                 elif "Exit" in option or "Delete Pinaltune" in option:
-                    print(f"        \033[1;38;2;255;0;0m➜ {option}\033[0m")
+                    frame.append(f"        \033[1;38;2;255;0;0m➜ {option}\033[0m")
                 elif "Volume" in option or "Info" in option or "Customization Menu" in option:
-                    print(f"        {theme.accent_ansi()}➜ {option}\033[0m")
+                    frame.append(f"        {theme.accent_ansi()}➜ {option}\033[0m")
                 else:
-                    print(f"        {theme.ansi()}➜ {option}\033[0m")
+                    frame.append(f"        {theme.ansi()}➜ {option}\033[0m")
             else:
-                print(f"    {option}")
+                frame.append(f"    {option}")
+
+        clear_console()
+        print("\n".join(frame))
 
         key = msvcrt.getch()
 
@@ -263,7 +250,7 @@ def build_options():
     return [
         "1 >> Update Windows",
         "2 >> Setup Options",
-        "3 >> Media",
+        "3 >> Features",
         "4 >> List Machine Components",
         "5 >> Refresh Windows Explorer",
         f"6 >> Volume ({volume}%)",
@@ -311,7 +298,7 @@ def build_stw_options():
 media_options = [
     "1 >> ani-cli",
     "2 >> Download YouTube Video",
-    "3 >> Download Pinterest Image (High Res)"
+    "3 >> STW Daily Missions Helper"
 ]
 
 sound_files = [
@@ -346,16 +333,19 @@ def silent_menu(title, options, navigation_sounds=False, start=1, item_ansi=None
     while True:
         items = options() if callable(options) else options
 
-        clear_console()
+        frame = []
 
-        print(sub_header(title) + "\n")
+        frame.append(sub_header(title) + "\n")
 
         for i, option in enumerate(items, 1):
             if i == selected:
                 code = item_ansi(i - 1) if item_ansi else theme.ansi()
-                print(f"        {code}➜ {option}\033[0m")
+                frame.append(f"        {code}➜ {option}\033[0m")
             else:
-                print(f"    {option}")
+                frame.append(f"    {option}")
+
+        clear_console()
+        print("\n".join(frame))
 
         key = msvcrt.getch()
 
@@ -468,12 +458,9 @@ def copy_git_clone():
     git_command = "git clone https://github.com/GabeSvbr/pinaltune"
     
     try:
-        # Use PowerShell to copy to clipboard
-        subprocess.run(
-            ["powershell", "-Command", f"'{git_command}' | Set-Clipboard"],
-            check=True,
-            capture_output=True
-        )
+        # Win32 clipboard (PowerShell only as winclip's own fallback)
+        if not winclip.copy_text(git_command):
+            raise RuntimeError("clipboard unavailable")
         clear_console()
         print(sub_header("----< Copy Git Clone >----"))
         print()
@@ -694,12 +681,62 @@ def test_sounds_menu():
         play_sound(f"Sounds/{names[choice - 1]}")
 
 
+def build_stw_helper_options():
+    return [
+        "1 >> Check daily missions",
+        f"2 >> {setup_menu.stw_label()}",
+        "3 >> Show STW Status",
+        f"4 >> Notification Volume ({stw_notifier.get_volume()}%)",
+        f"5 >> {setup_menu.stw_sound_label()}",
+    ]
+
+
+def check_daily_missions_screen():
+    """Reads today's missions and shows them as a notification (popup + sound)."""
+    _stw_test_screen("Daily missions")
+    print("    Reading freethevbucks.com ...")
+    try:
+        missions = stw_notifier.fetch_missions()
+    except Exception as e:
+        print(f"    \033[1;31m✗ Could not read the site: {e}\033[0m")
+        print()
+        confirmation()
+        return
+    found = stw_notifier.vbucks_missions(missions)
+    print(f"    {len(missions)} missions on the page, {len(found)} with V-Bucks.")
+    print()
+    _stw_show(*stw_notifier.build_notification(missions))
+    print()
+    confirmation()
+
+
+def stw_helper_menu_loop():
+    while True:
+        choice = menu("----< STW Daily Missions Helper >----", build_stw_helper_options)
+
+        if choice is None:
+            return
+        elif choice == 1:
+            check_daily_missions_screen()
+        elif choice == 2:
+            if setup_menu.toggle_stw_notifications():
+                setup_menu.play_completion()
+        elif choice == 3:
+            _stw_status_screen()
+        elif choice == 4:
+            adjust_volume("Notification Volume", stw_notifier.get_volume(), stw_notifier.set_volume)
+            stw_notifier.play_sound_preview()
+        elif choice == 5:
+            if setup_menu.toggle_stw_sound():
+                setup_menu.play_completion()
+
+
 def media_menu_loop():
 
     while True:
 
         choice = menu(
-            "----< Media Menu >----",
+            "----< Features Menu >----",
             media_options
         )
 
@@ -711,9 +748,22 @@ def media_menu_loop():
         elif choice == 2:
             youtube_downloader.youtube_download()
         elif choice == 3:
-            pinterest_downloader.pinterest_download()
+            stw_helper_menu_loop()
 
 def update():
+    if not elevate.is_admin():
+        # Update Windows needs Administrator (machine-wide programs): ask for it just for this
+        clear_console()
+        print(sub_header("----< Update Windows >----"))
+        print()
+        print(f"{theme.ansi()}Administrator rights are needed. Accept the Windows prompt (UAC);\033[0m")
+        print(f"{theme.ansi()}the update runs in a separate Administrator window.\033[0m")
+        if elevate.run_elevated("update"):
+            return
+        print()
+        print("\033[1;93m[warning] Administrator was declined: updating without it (some programs may fail).\033[0m")
+        time.sleep(1.5)
+
     t = time.time()
     clear_console()
 
@@ -762,9 +812,9 @@ def get_info():
 
     try:
         # Finds fastfetch, or installs it (GitHub zip first, winget as a fallback)
-        already_installed = bool(fastfetch_tool.find())
-        path = fastfetch_tool.ensure(lambda message: print(f"\033[1;33m[info] {message}\033[0m"))
-        if not already_installed:
+        path = fastfetch_tool.find()
+        if not path:
+            path = fastfetch_tool.ensure(lambda message: print(f"\033[1;33m[info] {message}\033[0m"))
             # it was just downloaded: wipe the "installing..." messages and show only fastfetch
             clear_console()
             print(sub_header("----< Fastfetch >----"))
@@ -827,6 +877,33 @@ def refresh_explorer():
 set_system_volume(volume)  # applies the default volume on startup
 play_sound("Sounds\\menu_in.wav")
 
+def run_admin_task(name):
+    """What the elevated copy does (see scripts/elevate.py), then it closes."""
+    if name == "update":
+        update()  # ends with "continue..."
+    elif name == "autostart-on":
+        print("Creating the Boot on startup task...")
+        print("done" if integration.create_task() else "[error] could not create the task")
+        time.sleep(1.2)
+    elif name == "autostart-off":
+        print("Removing the Boot on startup task...")
+        print("done" if integration.delete_task() else "[error] could not remove the task")
+        time.sleep(1.2)
+    elif name == "ls":
+        clear_console()
+        windows_debloat.create_ls_shortcut()
+        print()
+        confirmation()
+    else:
+        print(f"\033[1;91m[error] unknown administrator task: {name}\033[0m")
+        time.sleep(2)
+
+
+if ADMIN_TASK:
+    run_admin_task(ADMIN_TASK)
+    sys.exit(0)
+
+
 while True:
 
     choice = menu(
@@ -851,7 +928,7 @@ while True:
     elif choice == 2:
         setup_menu_loop()
 
-    # Media
+    # Features
     elif choice == 3:
         media_menu_loop()
 

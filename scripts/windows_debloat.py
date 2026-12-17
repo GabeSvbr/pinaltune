@@ -1,5 +1,6 @@
 import ctypes, os, subprocess, time, winreg, sys, shutil, urllib.request, winsound
 import audio
+import termutil
 import theme
 
 _BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -7,7 +8,7 @@ SOUNDS_DIR = os.path.join(_BASE_DIR, "Sounds")
 
 
 def clear_console():
-    os.system("cls" if os.name == "nt" else "clear")
+    termutil.clear()
 
 
 def bar():
@@ -56,7 +57,12 @@ def set_reg(hive, path, name, value_type, value):
 def create_ls_shortcut():
     log("Creating 'ls' shortcut for PowerShell")
     if not ctypes.windll.shell32.IsUserAnAdmin():
-        print("Run as Administrator."); return
+        # needs Administrator (HKLM): run just this step in an elevated copy of Pinaltune
+        import elevate
+        log("This step needs Administrator: accept the Windows prompt (UAC)")
+        if not elevate.run_elevated("ls"):
+            print("\033[1;93m[skipped] the 'ls' shortcut needs Administrator and UAC was declined.\033[0m")
+        return
     ps_path = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
     set_reg(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\ls.exe", "", winreg.REG_SZ, ps_path)
     ps_path = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"

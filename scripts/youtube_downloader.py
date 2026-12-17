@@ -4,8 +4,11 @@ import shutil
 import subprocess
 import sys
 import importlib
+import importlib.util
+import threading
 import msvcrt
 import winsound
+import termutil
 import theme
 
 _BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -14,7 +17,7 @@ DOWNLOADS_DIR = os.path.join(os.path.expanduser("~"), "Downloads", "output")
 
 
 def clear_console():
-    os.system("cls" if os.name == "nt" else "clear")
+    termutil.clear()
 
 
 def bar():
@@ -46,14 +49,17 @@ def arrow_menu(title, options):
     selected = 1
 
     while True:
-        clear_console()
-        print(theme.header(title) + "\n")
+        frame = []
+        frame.append(theme.header(title) + "\n")
 
         for i, option in enumerate(options, 1):
             if i == selected:
-                print(f"        {theme.ansi()}➜ {option}\033[0m")
+                frame.append(f"        {theme.ansi()}➜ {option}\033[0m")
             else:
-                print(f"    {option}")
+                frame.append(f"    {option}")
+
+        clear_console()
+        print("\n".join(frame))
 
         key = msvcrt.getch()
 
@@ -78,8 +84,19 @@ def arrow_menu(title, options):
         selected = (selected - 1) % len(options) + 1
 
 
+def _preload_ytdlp():
+    try:
+        importlib.import_module("yt_dlp")
+    except Exception:
+        pass  # _download imports it again and shows the error
+
+
 def _ensure_ytdlp():
     """Makes sure the 'yt-dlp' package is installed (pip)."""
+    if importlib.util.find_spec("yt_dlp") is not None:
+        # Importing it is slow: do it in the background while the link is being pasted
+        threading.Thread(target=_preload_ytdlp, daemon=True).start()
+        return True
     try:
         importlib.import_module("yt_dlp")
         return True
@@ -123,8 +140,6 @@ def _progress_hook(d):
 
 
 def _download(url, audio_only=False):
-    from yt_dlp import YoutubeDL
-
     os.makedirs(DOWNLOADS_DIR, exist_ok=True)
 
     options = {
@@ -164,6 +179,8 @@ def _download(url, audio_only=False):
         print("\033[1;33m       (usually 720p). Re-run build_exe.bat (or Setup Options > Install/Manage ani-cli) to install ffmpeg.\033[0m")
 
     try:
+        from yt_dlp import YoutubeDL
+
         with YoutubeDL(options) as ydl:
             ydl.download([url])
         print(f"\033[1;92m[ok] Saved to: {DOWNLOADS_DIR}\033[0m")

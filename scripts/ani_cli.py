@@ -4,6 +4,7 @@ import sys
 import shutil
 import subprocess
 import winsound
+import termutil
 import theme
 
 # The 'ps1' folder sits next to main.py (one level above 'scripts'),
@@ -14,7 +15,7 @@ SOUNDS_DIR = os.path.join(_BASE_DIR, "Sounds")
 
 
 def clear_console():
-    os.system("cls" if os.name == "nt" else "clear")
+    termutil.clear()
 
 
 def bar():

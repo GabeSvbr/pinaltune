@@ -4,8 +4,10 @@ REM  Builds Pinaltune.exe (manager) + PinaltuneTray.exe (tray icon)
 REM  and installs them to %LOCALAPPDATA%\Pinaltune
 REM
 REM  Pinaltune.exe is built in FOLDER mode (--onedir): nothing is unpacked to %TEMP%
-REM  on every launch, so it opens much faster than --onefile. It also asks for
-REM  admin straight from the .exe (--uac-admin), so it no longer starts twice.
+REM  on every launch, so it opens much faster than --onefile.
+REM
+REM  The manager does NOT run as Administrator all the time: the few things that need it
+REM  (Update Windows, the 'ls' shortcut) ask for UAC on their own (scripts/elevate.py).
 REM
 REM  A copy of the Python source is also installed (%LOCALAPPDATA%\Pinaltune\src).
 REM  Windows "Smart App Control" blocks unsigned .exe files; when it is ON, the
@@ -32,8 +34,8 @@ if errorlevel 1 echo [warning] ffmpeg was not installed. The build goes on, but 
 echo [3/8] Installing build requirements...
 %PY% -m pip install --upgrade -r requirements.txt || goto :error
 
-echo [4/8] Building Pinaltune.exe (folder mode, asks for admin) ...
-%PY% -m PyInstaller --noconfirm --clean --onedir --console --uac-admin ^
+echo [4/8] Building Pinaltune.exe (folder mode) ...
+%PY% -m PyInstaller --noconfirm --clean --onedir --console ^
   --name Pinaltune --icon "icons\Eva_Icon_Main.ico" ^
   --paths scripts ^
   --add-data "Sounds;Sounds" --add-data "ps1;ps1" --add-data "icons;icons" ^

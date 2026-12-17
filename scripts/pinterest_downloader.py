@@ -5,6 +5,7 @@ import sys
 import importlib
 import msvcrt
 import winsound
+import termutil
 import theme
 
 _BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -13,7 +14,7 @@ DOWNLOADS_DIR = os.path.join(os.path.expanduser("~"), "Downloads", "output")
 
 
 def clear_console():
-    os.system("cls" if os.name == "nt" else "clear")
+    termutil.clear()
 
 
 def bar():
@@ -52,14 +53,17 @@ def arrow_menu(title, options):
     selected = 1
 
     while True:
-        clear_console()
-        print(theme.header(title) + "\n")
+        frame = []
+        frame.append(theme.header(title) + "\n")
 
         for i, option in enumerate(options, 1):
             if i == selected:
-                print(f"        {theme.ansi()}➜ {option}\033[0m")
+                frame.append(f"        {theme.ansi()}➜ {option}\033[0m")
             else:
-                print(f"    {option}")
+                frame.append(f"    {option}")
+
+        clear_console()
+        print("\n".join(frame))
 
         key = msvcrt.getch()
 

@@ -67,7 +67,7 @@ def _work_area(root):
     return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
 
 
-def _load_icon(px):
+def _load_icon(px, master=None):
     """Eva_Icon_Tray.ico (largest size) as a Tk image; None when it cannot be read."""
     try:
         from PIL import Image, ImageTk
@@ -75,7 +75,7 @@ def _load_icon(px):
         sizes = img.info.get("sizes") or {img.size}
         img.size = max(sizes)
         img.load()
-        return ImageTk.PhotoImage(img.convert("RGBA").resize((px, px), Image.LANCZOS))
+        return ImageTk.PhotoImage(img.convert("RGBA").resize((px, px), Image.LANCZOS), master=master)
     except Exception:
         return None
 
@@ -249,7 +249,7 @@ class _Manager:
             self.root = tk.Tk()
             self.root.withdraw()
             self.scale = max(1.0, self.root.winfo_fpixels("1i") / 96.0)
-            self.icon_img = _load_icon(int(ICON_SIZE * self.scale))
+            self.icon_img = _load_icon(int(ICON_SIZE * self.scale), self.root)
         except Exception as e:
             self._error = e
             self._ready.set()
