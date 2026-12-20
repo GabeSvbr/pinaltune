@@ -348,6 +348,29 @@ def uninstall_fastfetch():
 # DELETE PINALTUNE
 # =========================
 
+def _confirm_delete_word(word):
+    """Reads the confirmation key by key. Each key must be the next letter of `word`;
+    ANY other key (ESC, ENTER too early, a wrong letter, backspace...) cancels at once,
+    without needing ENTER. After the last letter, ENTER confirms and any other key cancels.
+    Returns True only when `word` was typed completely and confirmed."""
+    while msvcrt.kbhit():  # ignore keys pressed before the prompt appeared
+        msvcrt.getwch()
+    print(f"     {_RED}Type {word} to confirm{_RESET} (any other key cancels): ", end="", flush=True)
+    typed = ""
+    while True:
+        ch = msvcrt.getwch()
+        if ch in ("\x00", "\xe0"):  # arrow / function key: swallow its second code, then cancel
+            msvcrt.getwch()
+            return False
+        if len(typed) < len(word):
+            if ch != word[len(typed)]:
+                return False
+            typed += ch
+            print(ch, end="", flush=True)
+        else:
+            return ch == "\r"
+
+
 def delete_pinaltune():
     """Removes Pinaltune from the machine. Returns True when it was removed
     (the caller must close the program), False when cancelled."""
@@ -372,11 +395,12 @@ def delete_pinaltune():
         print(" Running from source: the source-code folder is NOT touched.")
     print()
 
-    answer = input(f"     {_RED}Type DELETE to confirm{_RESET} (anything else cancels): ").strip()
-    if answer != "DELETE":
+    if not _confirm_delete_word("DELETE"):
+        print()
         print()
         print("\033[1;92m[ok]\033[0m Cancelled - nothing was removed.")
-        time.sleep(1.2)
+        print()
+        confirmation()
         return False
 
     print()

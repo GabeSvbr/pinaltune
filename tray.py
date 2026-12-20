@@ -6,7 +6,7 @@ notification area (the "^" hidden-icons menu, next to the clock).
 
   - Left click on the icon   -> opens Pinaltune directly (no interface)
   - Right click on the icon  -> custom menu (scripts/tray_ui.py): Open Pinaltune /
-                                Download Youtube Video / STW Daily Missions /
+                                Download Web Media / STW Daily Missions /
                                 Boot on Startup / Exit Tray
   - The icon has a green status dot.
   (If tkinter cannot start, pystray's native menu is used instead.)
@@ -38,7 +38,7 @@ except Exception:
 import pystray
 from PIL import Image
 
-version = "2.8"
+version = "2.8.3"
 WINDOW_TITLE_PART = "PinalTune v"
 
 _user32 = ctypes.windll.user32
@@ -64,6 +64,70 @@ def log(message):
 def log_exception(where):
     import traceback
     log(f"ERROR in {where}:\n{traceback.format_exc()}")
+
+
+# ------------------------------------------------------------------ memory diagnostics (opt-in)
+# To find out WHAT grows: create an empty file named  memdebug  in %APPDATA%\\Pinaltune  and restart the
+# tray. Every 5 minutes it writes to  memdebug.log  (same folder): private memory, GDI / USER objects,
+# handles, threads, Python objects, and the Python lines that allocated the most since the start.
+# Private memory growing while the Python total stays flat = a native leak (Tk, pygame, Windows handles).
+
+MEMDEBUG_FLAG = os.path.join(integration.CONFIG_DIR, "memdebug")
+MEMDEBUG_LOG = os.path.join(integration.CONFIG_DIR, "memdebug.log")
+
+
+class _PMC(ctypes.Structure):
+    _fields_ = [("cb", ctypes.c_ulong), ("PageFaultCount", ctypes.c_ulong),
+                ("PeakWorkingSetSize", ctypes.c_size_t), ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t), ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t), ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
+                ("PrivateUsage", ctypes.c_size_t)]
+
+
+def _process_counters():
+    """(working set MB, private MB, GDI objects, USER objects, handles) of this process."""
+    _kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    proc = ctypes.c_void_p(_kernel32.GetCurrentProcess())
+    pmc = _PMC()
+    pmc.cb = ctypes.sizeof(pmc)
+    ctypes.windll.psapi.GetProcessMemoryInfo(proc, ctypes.byref(pmc), pmc.cb)
+    handles = ctypes.c_ulong()
+    _kernel32.GetProcessHandleCount(proc, ctypes.byref(handles))
+    return (pmc.WorkingSetSize / 1048576, pmc.PrivateUsage / 1048576,
+            _user32.GetGuiResources(proc, 0), _user32.GetGuiResources(proc, 1), handles.value)
+
+
+def _memdebug_write(line):
+    try:
+        if os.path.isfile(MEMDEBUG_LOG) and os.path.getsize(MEMDEBUG_LOG) > 1_000_000:
+            os.remove(MEMDEBUG_LOG)
+        with open(MEMDEBUG_LOG, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+
+
+def memdebug_loop(stop_event, interval=300):
+    import gc
+    import tracemalloc
+    tracemalloc.start(10)
+    baseline = tracemalloc.take_snapshot()
+    started = time.monotonic()
+    _memdebug_write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  memdebug started (tray v{version})")
+    while not stop_event.wait(interval):
+        try:
+            ws, private, gdi, user, handles = _process_counters()
+            current, _peak = tracemalloc.get_traced_memory()
+            _memdebug_write(
+                f"{time.strftime('%H:%M:%S')}  +{(time.monotonic() - started) / 60:.0f} min  "
+                f"working set {ws:.1f} MB | private {private:.1f} MB | python-traced {current / 1048576:.1f} MB | "
+                f"GDI {gdi} | USER {user} | handles {handles} | threads {threading.active_count()} | "
+                f"gc objects {len(gc.get_objects())}")
+            for stat in tracemalloc.take_snapshot().compare_to(baseline, "lineno")[:5]:
+                _memdebug_write(f"      {stat}")
+        except Exception as e:
+            _memdebug_write(f"      memdebug error: {e!r}")
 
 
 def wait_for_taskbar(timeout=120):
@@ -131,6 +195,9 @@ def force_foreground(hwnd):
         pass
 
 
+_icon_handles = {}  # (file, ICON_SMALL/BIG) -> HICON, see set_window_icon
+
+
 def set_window_icon(hwnd, icon_name):
     """Gives a window (title bar + taskbar button) the icon icons/<icon_name>.
     Needed because the manager now opens in the default terminal (Windows Terminal), whose
@@ -146,8 +213,13 @@ def set_window_icon(hwnd, icon_name):
         _user32.SendMessageW.restype = ctypes.c_void_p
         _user32.SendMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
         for which, cx, cy in ((0, 49, 50), (1, 11, 12)):  # ICON_SMALL / ICON_BIG: SM_CXSMICON.. / SM_CXICON..
-            handle = _user32.LoadImageW(None, path, 1, _user32.GetSystemMetrics(cx),
-                                        _user32.GetSystemMetrics(cy), 0x0010)  # IMAGE_ICON, LR_LOADFROMFILE
+            # Loaded ONCE per size and reused: a new HICON per window opened was never freed
+            handle = _icon_handles.get((path, which))
+            if not handle:
+                handle = _user32.LoadImageW(None, path, 1, _user32.GetSystemMetrics(cx),
+                                            _user32.GetSystemMetrics(cy), 0x0010)  # IMAGE_ICON, LR_LOADFROMFILE
+                if handle:
+                    _icon_handles[(path, which)] = handle
             if handle:
                 _user32.SendMessageW(hwnd, 0x0080, which, handle)  # WM_SETICON
     except Exception:
@@ -200,15 +272,15 @@ def open_manager(icon=None, item=None):
     focus_when_ready(WINDOW_TITLE_PART, "Eva_Icon_Main.ico")  # the new window opens in front, with the keyboard focus
 
 
-def download_youtube(icon=None, item=None):
-    """Opens the download prompt in its own (classic) console window. The app is started with
-    --youtube, which asks for the link, offers MP4/MP3 and downloads. Downloading does not need
+def download_web_media(icon=None, item=None):
+    """Opens the Download Web Media screen in its own (classic) console window. The app is started with
+    --media, which asks for the links, offers the options and downloads. Downloading does not need
     admin, and the program no longer runs elevated, so there is no UAC prompt."""
     program, args = integration.classic_console(*integration.ui_command())
     _user32.AllowSetForegroundWindow(0xFFFFFFFF)
-    focus_when_ready("Download Youtube Video", "Eva_Icon_Main.ico")  # waits for the prompt window and focuses it
+    focus_when_ready("Download Web Media", "Eva_Icon_Main.ico")  # waits for the prompt window and focuses it
     ctypes.windll.shell32.ShellExecuteW(
-        None, "open", program, f"{args} --youtube".strip(), integration.app_dir(), 1
+        None, "open", program, f"{args} --media".strip(), integration.app_dir(), 1
     )
 
 
@@ -273,7 +345,7 @@ class TrayHooks:
         open_manager()
 
     def download_video(self):
-        download_youtube()
+        download_web_media()
 
     def daily_missions(self):
         show_daily_missions()
@@ -294,8 +366,9 @@ class TrayIcon(pystray.Icon):
     def _on_notify(self, wparam, lparam):
         if lparam == WM_RBUTTONUP:
             if self.ui is not None and self.ui.ok:
-                self.ui.show_menu(tray_ui.cursor_pos())
-                return
+                if self.ui.show_menu(tray_ui.cursor_pos()) is not False:
+                    return
+                log(f"custom menu unavailable, using the native one: {self.ui.error!r}")
             self.update_menu()
         return super()._on_notify(wparam, lparam)
 
@@ -342,7 +415,7 @@ def main():
     menu = pystray.Menu(
         pystray.MenuItem("Open Pinaltune", open_manager, default=True),
         pystray.Menu.SEPARATOR,
-        pystray.MenuItem("Download Youtube Video", download_youtube),
+        pystray.MenuItem("Download Web Media", download_web_media),
         pystray.MenuItem("STW Daily Missions", lambda icon, item: show_daily_missions()),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem(
@@ -372,6 +445,8 @@ def main():
             log_exception("TrayUI")
     stop_stw = threading.Event()
     notifier_started = []
+    if os.path.isfile(MEMDEBUG_FLAG):
+        threading.Thread(target=memdebug_loop, args=(stop_stw,), daemon=True).start()
 
     def setup(icon):
         icon.visible = True

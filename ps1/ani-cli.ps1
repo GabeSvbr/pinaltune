@@ -1,5 +1,99 @@
+# -Action install     : runs the install (used by Pinaltune when ani-cli is missing)
+# -Action ensure-vlc  : only makes sure VLC is installed and wired to ani-cli (no menu)
+param([string]$Action = "")
 $ErrorActionPreference = 'Continue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+# ---------------------------------------------------------------------------
+# Detection helpers: reuse what is ALREADY installed on Windows, install only what is missing
+# ---------------------------------------------------------------------------
+function Get-ScoopRoot {
+    if ($env:SCOOP) { return $env:SCOOP }
+    return "$env:USERPROFILE\scoop"
+}
+
+function Test-ScoopApp {
+    param([string]$Name)
+    return (Test-Path "$(Get-ScoopRoot)\apps\$Name\current")
+}
+
+function Test-Ffmpeg {
+    if (Get-Command ffmpeg -ErrorAction SilentlyContinue) { return $true }
+    $dir = "$env:LOCALAPPDATA\ffmpeg_custom"
+    if (Test-Path $dir) {
+        return [bool](Get-ChildItem -Path $dir -Filter "ffmpeg.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)
+    }
+    return $false
+}
+
+function Find-Vlc {
+    $candidates = @(
+        "$env:ProgramFiles\VideoLAN\VLC\vlc.exe",
+        "${env:ProgramFiles(x86)}\VideoLAN\VLC\vlc.exe",
+        "$env:LOCALAPPDATA\Programs\VideoLAN\VLC\vlc.exe",
+        "$(Get-ScoopRoot)\apps\vlc\current\vlc.exe"
+    )
+    foreach ($c in $candidates) {
+        if ($c -and (Test-Path $c)) { return $c }
+    }
+    foreach ($key in @("HKLM:\SOFTWARE\VideoLAN\VLC", "HKLM:\SOFTWARE\WOW6432Node\VideoLAN\VLC", "HKCU:\SOFTWARE\VideoLAN\VLC")) {
+        $dir = (Get-ItemProperty -Path $key -ErrorAction SilentlyContinue).InstallDir
+        if ($dir -and (Test-Path "$dir\vlc.exe")) { return "$dir\vlc.exe" }
+    }
+    return $null
+}
+
+# ani-cli runs inside Git Bash, which looks for "vlc.exe" in ITS path and says
+# "Program vlc.exe not found" when VLC is installed but not on PATH (or not installed at all).
+# This writes a small "vlc.exe" launcher into scoop's shims folder (already on PATH) that points to the real VLC.
+function Set-VlcShim {
+    param([string]$VlcExe)
+    $shims = "$(Get-ScoopRoot)\shims"
+    if (!(Test-Path $shims)) { New-Item -ItemType Directory -Force -Path $shims | Out-Null }
+    $bashVlc = "/" + $VlcExe.Substring(0,1).ToLower() + $VlcExe.Substring(2).Replace('\', '/')
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    # LF line endings: bash cannot run a script with CRLF
+    [System.IO.File]::WriteAllText("$shims\vlc.exe", "#!/bin/bash`n`"$bashVlc`" `"`$@`"`n", $utf8)
+
+    # make ani-cli always play with VLC (-v), without touching the rest of an existing .bashrc
+    $bashrc = "$env:USERPROFILE\.bashrc"
+    $alias = "alias ani-cli='ani-cli -v'"
+    $current = ""
+    if (Test-Path $bashrc) { $current = [System.IO.File]::ReadAllText($bashrc) }
+    if ($current -notmatch [regex]::Escape($alias)) {
+        if ($current -and -not $current.EndsWith("`n")) { $current += "`n" }
+        [System.IO.File]::WriteAllText($bashrc, $current + $alias + "`n", $utf8)
+    }
+}
+
+# Installs VLC when it is missing (winget first, scoop as a fallback) and wires it to ani-cli.
+# Sets $script:VlcReady.
+function Ensure-Vlc {
+    $script:VlcReady = $false
+    $vlc = Find-Vlc
+    if ($vlc) {
+        Write-Host " -> VLC already installed: $vlc" -ForegroundColor Green
+    } else {
+        Write-Host "`nVLC was not found - installing it (ani-cli needs it to play)..." -ForegroundColor Yellow
+        if (Get-Command winget -ErrorAction SilentlyContinue) {
+            winget install -e --id VideoLAN.VLC --silent --accept-source-agreements --accept-package-agreements | Out-Host
+            $vlc = Find-Vlc
+        }
+        if (-not $vlc -and (Get-Command scoop -ErrorAction SilentlyContinue)) {
+            Write-Host "winget could not install it - trying scoop..." -ForegroundColor Yellow
+            scoop bucket add extras 2>$null | Out-Host
+            scoop install extras/vlc | Out-Host
+            $vlc = Find-Vlc
+        }
+    }
+    if (-not $vlc) {
+        Write-Host "[error] Could not install VLC automatically. Install it from https://www.videolan.org/vlc/ and try again." -ForegroundColor Red
+        return
+    }
+    Set-VlcShim $vlc
+    Write-Host " -> VLC linked to ani-cli." -ForegroundColor Green
+    $script:VlcReady = $true
+}
 
 function Show-Menu {
     Clear-Host
@@ -7,7 +101,7 @@ function Show-Menu {
     Write-Host "          ani-cli Installer Windows(10/11)           " -ForegroundColor Cyan
     Write-Host "            Made With Love              "  -ForegroundColor Cyan
     Write-Host "==========================================================" -ForegroundColor Cyan
-    Write-Host " 1. INSTALL / REPAIR "
+    Write-Host " 1. INSTALL / REPAIR (only installs what is missing)"
     Write-Host " 2. UPDATE (Refresh ani-cli, yt-dlp, and FFmpeg)"
     Write-Host " 3. DOWNLOAD VIDEOS (Save to PC)"
     Write-Host " 4. UNINSTALL "
@@ -75,65 +169,84 @@ function Update-FFmpeg {
 }
 
 function Run-Install {
-    Terminate-Locks
+    # Reuses everything that is already installed on this PC; only the missing pieces are installed.
+    $scoopRoot = Get-ScoopRoot
+    $needed = @('ani-cli', 'fzf', 'yt-dlp', 'aria2', 'deno')
+    $missing = @($needed | Where-Object { -not (Test-ScoopApp $_) })
+    $needGit = -not (Test-ScoopApp 'git')
+    $needScoop = -not (Get-Command scoop -ErrorAction SilentlyContinue)
+
+    if ($needScoop -or $needGit -or $missing.Count -gt 0) { Terminate-Locks }
 
     Write-Host "`n[1/6] Checking Scoop and Git..." -ForegroundColor Yellow
-    if (!(Get-Command scoop -ErrorAction SilentlyContinue)) {
+    if ($needScoop) {
         Invoke-RestMethod -Uri https://get.scoop.sh | Invoke-Expression
+    } else {
+        Write-Host " -> Scoop already installed." -ForegroundColor Green
     }
     scoop config aria2-enabled false
     scoop config aria2-warning-enabled false
-    
-    scoop install git
-    scoop update
-    scoop bucket add extras
 
-    $gitBinPath = "$env:USERPROFILE\scoop\apps\git\current\bin"
+    if ($needGit) {
+        scoop install git
+    } else {
+        Write-Host " -> Git already installed." -ForegroundColor Green
+    }
+    if ($needGit -or $missing.Count -gt 0) {
+        scoop update
+        scoop bucket add extras 2>$null
+    }
+
+    $gitBinPath = "$scoopRoot\apps\git\current\bin"
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     if ($userPath -notmatch [regex]::Escape($gitBinPath)) {
         [Environment]::SetEnvironmentVariable('Path', "$userPath;$gitBinPath", 'User')
         $env:Path = "$env:Path;$gitBinPath"
     }
-    $bashExe = "$gitBinPath\bash.exe"
 
-    Write-Host "`n[2/6] Installing ani-cli, fzf, yt-dlp, aria2, and deno..." -ForegroundColor Yellow
-    scoop install ani-cli fzf yt-dlp aria2 deno
-    
-    Write-Host "`nRemoving mpv to force VLC playback..." -ForegroundColor Yellow
-    scoop uninstall mpv -p
-
-    Write-Host "`n[3/6] Setting up high-speed FFmpeg..." -ForegroundColor Yellow
-    Update-FFmpeg
-
-    Write-Host "`n[4/6] Configuring VLC and Git Bash Shims..." -ForegroundColor Yellow
-    $vlcPath = if (Test-Path "C:\Program Files\VideoLAN\VLC") { "C:\Program Files\VideoLAN\VLC" } else { "C:\Program Files (x86)\VideoLAN\VLC" }
-    if (Test-Path "$vlcPath\vlc.exe") {
-        $bashVlc = "/" + $vlcPath.Substring(0,1).ToLower() + $vlcPath.Substring(2).Replace('\', '/') + "/vlc.exe"
-        $tempSh = "$env:TEMP\setup.sh"
-        @"
-echo '#!/bin/bash' > ~/scoop/shims/vlc.exe
-echo '"$bashVlc" "`$@"' >> ~/scoop/shims/vlc.exe
-chmod +x ~/scoop/shims/vlc.exe
-rm -f ~/.bashrc
-echo "alias ani-cli='ani-cli -v'" > ~/.bashrc
-"@ | Set-Content -Path $tempSh -Encoding Ascii
-        & $bashExe $tempSh
-        Remove-Item $tempSh
+    Write-Host "`n[2/6] Checking ani-cli, fzf, yt-dlp, aria2 and deno..." -ForegroundColor Yellow
+    if ($missing.Count -gt 0) {
+        Write-Host "Installing: $($missing -join ', ')" -ForegroundColor Cyan
+        scoop install @missing
+        if ($missing -contains 'ani-cli' -and (Test-ScoopApp 'mpv')) {
+            Write-Host "`nRemoving mpv to force VLC playback..." -ForegroundColor Yellow
+            scoop uninstall mpv -p
+        }
+    } else {
+        Write-Host " -> Everything is already installed - nothing to download." -ForegroundColor Green
     }
+
+    Write-Host "`n[3/6] Checking FFmpeg..." -ForegroundColor Yellow
+    if (Test-Ffmpeg) {
+        Write-Host " -> FFmpeg already installed." -ForegroundColor Green
+    } else {
+        Update-FFmpeg
+    }
+
+    Write-Host "`n[4/6] Checking VLC and linking it to ani-cli..." -ForegroundColor Yellow
+    Ensure-Vlc
 
     Write-Host "`n[5/6] Applying Speed Hacks..." -ForegroundColor Yellow
     $configDir = "$env:APPDATA\yt-dlp"
     if (!(Test-Path $configDir)) { New-Item -ItemType Directory -Force -Path $configDir | Out-Null }
-    Set-Content -Path "$configDir\config" -Value "--downloader aria2c`n--downloader-args aria2c:`"-x 16 -s 16 -k 1M`"" -Encoding ASCII
+    if (!(Test-Path "$configDir\config")) {
+        Set-Content -Path "$configDir\config" -Value "--downloader aria2c`n--downloader-args aria2c:`"-x 16 -s 16 -k 1M`"" -Encoding ASCII
+    } else {
+        Write-Host " -> yt-dlp config already exists - kept as is." -ForegroundColor Green
+    }
 
     Write-Host "`n[6/6] Building PowerShell/CMD Wrappers..." -ForegroundColor Yellow
     $psProfile = $PROFILE.CurrentUserAllHosts
-    if (!(Test-Path (Split-Path $psProfile))) { New-Item -ItemType Directory -Path (Split-Path $psProfile) -Force }
+    if (!(Test-Path (Split-Path $psProfile))) { New-Item -ItemType Directory -Path (Split-Path $psProfile) -Force | Out-Null }
     $psFunc = "`nfunction ani-cli { & ani-cli.cmd -v `$args }"
     if (!(Test-Path $psProfile) -or !(Select-String "function ani-cli" $psProfile)) { Add-Content $psProfile $psFunc }
-    Set-Content -Path "$env:USERPROFILE\scoop\shims\ani-cli.bat" -Value "@echo off`n`"%~dp0ani-cli.cmd`" -v %*" -Encoding Ascii
+    Set-Content -Path "$scoopRoot\shims\ani-cli.bat" -Value "@echo off`n`"%~dp0ani-cli.cmd`" -v %*" -Encoding Ascii
 
-    Write-Host "`nSetup Complete! Restart your terminal and type 'ani-cli'." -ForegroundColor Green
+    if ($script:VlcReady) {
+        Write-Host "`nSetup Complete! Restart your terminal and type 'ani-cli'." -ForegroundColor Green
+    } else {
+        Write-Host "`nSetup finished, but VLC is still missing - ani-cli will not be able to play until it is installed." -ForegroundColor Red
+    }
     Pause
 }
 
@@ -144,6 +257,7 @@ function Run-Update {
     scoop update *
     Write-Host "`n[2/2] Updating custom FFmpeg build..." -ForegroundColor Yellow
     Update-FFmpeg
+    Ensure-Vlc
     Write-Host "`nAll components updated!" -ForegroundColor Green
     Pause
 }
@@ -227,6 +341,15 @@ function Run-Uninstall {
     Write-Host " Uninstallation Complete! All system changes are undone." -ForegroundColor Green
     Write-Host "==========================================================" -ForegroundColor Red
     Pause
+}
+
+if ($Action -eq 'ensure-vlc') {
+    Ensure-Vlc
+    if ($script:VlcReady) { exit 0 } else { exit 1 }
+}
+if ($Action -eq 'install') {
+    Run-Install
+    exit 0
 }
 
 do {

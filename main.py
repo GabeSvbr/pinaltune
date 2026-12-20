@@ -1,7 +1,7 @@
 import os, time, msvcrt, winsound, subprocess, sys, ctypes, shutil
 from datetime import datetime
 
-version = "2.8"
+version = "2.8.3"
 
 # The 'scripts' folder sits next to this file (or inside the packaged .exe)
 _BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -27,9 +27,9 @@ def setup_taskbar():
         pass
 
 
-# "--youtube": started by the tray's "Download Youtube Video". Only the download prompt runs,
-# and it does not need administrator rights (no UAC).
-YOUTUBE_MODE = "--youtube" in sys.argv
+# "--media" (older versions: "--youtube"): started by the tray's "Download Web Media". Only the
+# download screen runs, and it does not need administrator rights (no UAC).
+MEDIA_MODE = "--media" in sys.argv or "--youtube" in sys.argv
 
 # "--admin-task <name>": a second, elevated copy started by scripts/elevate.py for the few things
 # that need Administrator (the normal program does NOT run as admin any more).
@@ -37,8 +37,8 @@ ADMIN_TASK = None
 if "--admin-task" in sys.argv and sys.argv.index("--admin-task") + 1 < len(sys.argv):
     ADMIN_TASK = sys.argv[sys.argv.index("--admin-task") + 1]
 
-if YOUTUBE_MODE:
-    _title = "Pinaltune - Download Youtube Video"
+if MEDIA_MODE:
+    _title = "Pinaltune - Download Web Media"
 elif ADMIN_TASK:
     _title = "Pinaltune - Administrator task"
 else:
@@ -49,17 +49,17 @@ termutil.force_bold_font()  # bold text also in the classic cmd window (not only
 setup_taskbar()
 termutil.set_window_icon(os.path.join(_BASE_DIR, "icons", "Eva_Icon_Main.ico"))
 
-if YOUTUBE_MODE:
-    import youtube_downloader
+if MEDIA_MODE:
+    import media_downloader
     try:
-        youtube_downloader.youtube_download()
+        media_downloader.media_download()
     except Exception:
         import traceback
         traceback.print_exc()
         input("     continue...")
     sys.exit(0)
 
-import windows_debloat, setup_menu, youtube_downloader, ani_cli
+import windows_debloat, setup_menu, media_downloader, ani_cli
 import theme
 import stw_notifier, integration, fastfetch_tool, builtin_info, winclip, elevate
 
@@ -164,8 +164,8 @@ def sub_header(title):
     return theme.header(title)
 
 
-def menu(title, options, header=None):
-    selected = 1
+def menu(title, options, header=None, start=1):
+    selected = start
 
     while True:
         items = options() if callable(options) else options
@@ -180,7 +180,7 @@ def menu(title, options, header=None):
                     frame.append(f"        \033[1;38;2;255;0;0m➜ {option}\033[0m")
                 elif "Exit" in option or "Delete Pinaltune" in option:
                     frame.append(f"        \033[1;38;2;255;0;0m➜ {option}\033[0m")
-                elif "Volume" in option or "Info" in option or "Customization Menu" in option:
+                elif "Volume" in option or "Info" in option or "Dev Options" in option:
                     frame.append(f"        {theme.accent_ansi()}➜ {option}\033[0m")
                 else:
                     frame.append(f"        {theme.ansi()}➜ {option}\033[0m")
@@ -255,7 +255,7 @@ def build_options():
         "5 >> Refresh Windows Explorer",
         f"6 >> Volume ({volume}%)",
         "7 >> Info",
-        "8 >> Customization Menu",
+        "8 >> Dev Options",
         "9 >> Shutdown /s /f /t 0",
         "10 >> Exit"
     ]
@@ -280,7 +280,8 @@ customization_options = [
     "2 >> Menu Colors",
     "3 >> Copy Git Clone",
     "4 >> STW Notification Options",
-    "5 >> Uninstall fastfetch (winget)"
+    "5 >> Uninstall fastfetch (winget)",
+    "6 >> What's New (this version)"
 ]
 
 def build_stw_options():
@@ -297,7 +298,7 @@ def build_stw_options():
 
 media_options = [
     "1 >> ani-cli",
-    "2 >> Download YouTube Video",
+    "2 >> Download Web Media",
     "3 >> STW Daily Missions Helper"
 ]
 
@@ -394,18 +395,22 @@ def silent_menu(title, options, navigation_sounds=False, start=1, item_ansi=None
 
 
 def setup_menu_loop():
+    selected = 1  # the arrow stays on the option that was just used (e.g. after toggling 7 or 8)
 
     while True:
 
         choice = menu(
             "----< Setup Menu >----",
-            build_setup_options
+            build_setup_options,
+            start=selected
         )
 
         # ESC
         if choice is None:
             return
-        elif choice == 1:
+        selected = choice
+
+        if choice == 1:
             setup_menu.pinalto_configs()
         elif choice == 2:
             setup_menu.run_winutil()
@@ -434,7 +439,7 @@ def setup_menu_loop():
 def customization_menu_loop():
     while True:
         choice = menu(
-            "----< Customization Menu >----",
+            "----< Dev Options >----",
             customization_options
         )
 
@@ -451,6 +456,8 @@ def customization_menu_loop():
         elif choice == 5:
             if setup_menu.uninstall_fastfetch():
                 setup_menu.play_completion()
+        elif choice == 6:
+            show_whats_new(force=True)
 
 
 def copy_git_clone():
@@ -746,7 +753,7 @@ def media_menu_loop():
         elif choice == 1:
             ani_cli.open_ani_cli()
         elif choice == 2:
-            youtube_downloader.youtube_download()
+            media_downloader.media_download()
         elif choice == 3:
             stw_helper_menu_loop()
 
@@ -904,6 +911,58 @@ if ADMIN_TASK:
     sys.exit(0)
 
 
+# =========================
+# WHAT'S NEW (shown once, the first time each version is opened)
+# =========================
+
+RELEASE_NOTES = [
+    "Download Web Media: one link at a time (no more lists of links or playlists)",
+    "Download Web Media: files are saved straight into the output folder, no subfolders",
+    "Setup Menu: the arrow stays on the option you used (Boot on startup, STW Notifications...)",
+    "Tray: uses less memory while idle (the menu engine starts on the first right click)",
+]
+
+
+def show_whats_new(force=False):
+    """Update screen. Shown once, the first time this version is opened; force=True (Dev Options)
+    shows it again on demand without changing what was already seen."""
+    if not force:
+        try:
+            if theme.get_setting("last_seen_version") == version:
+                return
+        except Exception:
+            return
+
+    clear_console()
+    print(sub_header("----< What's New >----"))
+    print()
+    print(f"    {theme.color(f'Version v{version}')}")
+    print()
+    print(f"    {theme.accent_ansi()}Updates:\033[0m")
+    print(f"        Updated to version {theme.color(version)}")
+    print()
+    for note in RELEASE_NOTES:
+        print(f"    {theme.accent('*')} {note}")
+    print()
+    bar()
+    print(f"    Press {theme.color('any key')} to continue...")
+    while msvcrt.kbhit():
+        msvcrt.getwch()
+    key = msvcrt.getwch()
+    if key in ("\x00", "\xe0"):
+        msvcrt.getwch()
+    play_sound("Sounds/menu_back.wav")
+
+    if not force:
+        try:
+            theme.set_setting("last_seen_version", version)
+        except Exception:
+            pass
+
+
+show_whats_new()
+
+
 while True:
 
     choice = menu(
@@ -948,7 +1007,7 @@ while True:
     elif choice == 7:
         info()
 
-    # Customization Menu
+    # Dev Options
     elif choice == 8:
         customization_menu_loop()
 

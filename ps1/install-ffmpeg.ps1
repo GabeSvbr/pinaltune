@@ -1,4 +1,4 @@
-# Installs ffmpeg for the YouTube downloader (needed to merge video+audio and to make MP3).
+# Installs ffmpeg for Download Web Media (needed to merge video+audio and to make MP3).
 # Called by build_exe.bat. Safe to run again: does nothing when ffmpeg is already there.
 # Same folder ani-cli uses (%LOCALAPPDATA%\ffmpeg_custom), which Pinaltune already searches.
 $ErrorActionPreference = 'Stop'

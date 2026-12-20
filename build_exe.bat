@@ -15,7 +15,7 @@ REM  "pinaltune" command opens that Python copy instead, so you do NOT have to t
 REM  Smart App Control off.
 REM
 REM  Missing pieces are installed automatically: Python (winget, or python.org as a
-REM  fallback) and ffmpeg (needed by the YouTube downloader).
+REM  fallback) and ffmpeg (needed by Download Web Media).
 REM
 REM  After the build:
 REM    - "Boot on startup" is always reset to OFF (turn it on in Setup Options)
@@ -27,9 +27,9 @@ set "INSTALL_DIR=%LOCALAPPDATA%\Pinaltune"
 echo [1/8] Checking Python...
 call :ensure_python || goto :error
 
-echo [2/8] Checking ffmpeg (YouTube downloader)...
+echo [2/8] Checking ffmpeg (Download Web Media)...
 powershell -NoProfile -ExecutionPolicy Bypass -File "ps1\install-ffmpeg.ps1"
-if errorlevel 1 echo [warning] ffmpeg was not installed. The build goes on, but YouTube downloads will be limited.
+if errorlevel 1 echo [warning] ffmpeg was not installed. The build goes on, but video downloads will be limited.
 
 echo [3/8] Installing build requirements...
 %PY% -m pip install --upgrade -r requirements.txt || goto :error

@@ -1,7 +1,7 @@
 """
 Pinaltune tray UI: the custom (Epic-launcher style) right-click menu.
 
-  * RIGHT click on the tray icon -> compact menu: Open Pinaltune / Download Youtube Video /
+  * RIGHT click on the tray icon -> compact menu: Open Pinaltune / Download Web Media /
                                     STW Notifications / Boot on startup / Exit Tray
   * LEFT click                   -> no interface: tray.py just opens Pinaltune
   * the tray icon gets a green "online" status dot (render_icon)
@@ -400,7 +400,7 @@ def menu_items(hooks):
     return [
         {"label": "Open Pinaltune", "action": hooks.open_manager},
         {"separator": True},
-        {"label": "Download Youtube Video", "action": hooks.download_video},
+        {"label": "Download Web Media", "action": hooks.download_video},
         {"label": "STW Daily Missions", "action": hooks.daily_missions},
         {"separator": True},
         {"label": "Boot on Startup", "toggle": hooks.startup_enabled, "action": hooks.toggle_startup},
@@ -414,18 +414,29 @@ def menu_items(hooks):
 class TrayUI:
     """Owns the Tk thread. hooks must provide: stw_enabled(), startup_enabled(), toggle_stw(),
     toggle_startup(), open_manager(), download_video(), exit().
-    show_menu may be called from ANY thread."""
+    show_menu may be called from ANY thread.
+
+    The Tk thread (about 20-25 MB of RAM) is NOT started with the tray: it starts the first time
+    the menu is opened, so an idle tray stays small."""
 
     def __init__(self, hooks, theme="epic"):
         self.hooks, self.theme = hooks, THEMES[theme]
         self.error = None
         self._jobs = queue.Queue()
         self._ready = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="PinaltuneTrayUI", daemon=True)
-        self._thread.start()
-        self._ready.wait(10)
-        if not self._ready.is_set() and self.error is None:
-            self.error = RuntimeError("tray UI did not start")
+        self._thread = None
+        self._start_lock = threading.Lock()
+
+    def _ensure_started(self):
+        """Starts the Tk thread on first use. Returns True when it is running."""
+        with self._start_lock:
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._run, name="PinaltuneTrayUI", daemon=True)
+                self._thread.start()
+                self._ready.wait(10)
+                if not self._ready.is_set() and self.error is None:
+                    self.error = RuntimeError("tray UI did not start")
+        return self.error is None
 
     @property
     def ok(self):
@@ -455,7 +466,12 @@ class TrayUI:
         self.root.after(30, self._pump)
 
     def show_menu(self, pos):
+        """Opens the menu. Returns False when the Tk thread could not start (the caller then
+        falls back to the native menu)."""
+        if not self._ensure_started():
+            return False
         self._jobs.put(lambda: self.manager.toggle(
             "menu", lambda: MenuPopup(self.root, self.theme, menu_items(self.hooks)), pos))
+        return True
 
 

@@ -137,10 +137,10 @@ def ui_command():
     return _python(False), f'"{os.path.join(_project_dir(), "main.py")}"'
 
 
-def youtube_command_line():
-    """Full command line that opens the 'Download Youtube Video' prompt (main app, --youtube)."""
+def media_command_line():
+    """Full command line that opens the 'Download Web Media' screen (main app, --media)."""
     program, args = ui_command()
-    return " ".join(part for part in (f'"{program}"', args, "--youtube") if part)
+    return " ".join(part for part in (f'"{program}"', args, "--media") if part)
 
 
 def tray_command():

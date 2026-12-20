@@ -103,10 +103,38 @@ def _load():
 
 
 def _save():
-    os.makedirs(_CONFIG_DIR, exist_ok=True)
     state = _load()
+    data = _read_raw()
+    data.pop("theme", None)  # legacy key (v2.6.2 or older)
+    data["primary"] = _NAMES[state["primary"]]
+    data["accent"] = _NAMES[state["accent"]]
+    _write_raw(data)
+
+
+def _read_raw():
+    try:
+        with open(_CONFIG_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_raw(data):
+    os.makedirs(_CONFIG_DIR, exist_ok=True)
     with open(_CONFIG_FILE, "w", encoding="utf-8") as f:
-        json.dump({"primary": _NAMES[state["primary"]], "accent": _NAMES[state["accent"]]}, f)
+        json.dump(data, f)
+
+
+def get_setting(key, default=None):
+    """Any other value kept in config.json (besides the colors)."""
+    return _read_raw().get(key, default)
+
+
+def set_setting(key, value):
+    data = _read_raw()
+    data[key] = value
+    _write_raw(data)
 
 
 def get_primary_index():
